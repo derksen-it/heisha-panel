@@ -49,8 +49,8 @@ start the app with one or both options. Use whole minutes from 1 to 1440.
 
 | Option | Default | Effect |
 | --- | --- | --- |
-| `--offset-up-minutes` | 15 | Minimum wait for a +1 K step |
-| `--offset-down-minutes` | 10 | Minimum wait for a −1 K step |
+| `--offset-up-minutes` | 30 | Minimum wait for a +1 K step |
+| `--offset-down-minutes` | 15 | Minimum wait for a −1 K step |
 
 For example, allow increases every 20 minutes and decreases every 8 minutes.
 

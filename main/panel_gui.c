@@ -23,7 +23,7 @@
 static int32_t screen_size;
 static bool compact;
 static lv_obj_t *settings_overlay, *details_overlay, *details_status;
-static lv_obj_t *detail_values[19];
+static lv_obj_t *detail_values[18];
 static void refresh(lv_timer_t *timer);
 static const char *zone_sensor_name(const panel_hm_snapshot_t *state);
 static lv_timer_t *refresh_timer;
@@ -1574,12 +1574,11 @@ static void open_details(lv_event_t *event)
         "Return temperature", "Delta T (flow - return)", "Water pressure", "Controller sensor",
         "Heating control", "Curve correction", "Power source", "Electrical power", "Thermal power",
         "Zone 1 sensor", "Flow temperature", "Water target", "Pump tank target", "Tank reheat delta",
-        "Learned flow minimum",
     };
     label(content, "Counters", 22, 18, body_font(), WATER);
     label(content, "Installation settings", 22, 704, body_font(), WATER);
     label(content, "Water temperatures", 22, 902, body_font(), WATER);
-    for (int i = 0; i < 19; ++i) {
+    for (int i = 0; i < 18; ++i) {
         int y;
         if (i >= 14) y = 944 + (i - 14) * 52;
         else if (i < 4) y = 56 + i * 52;
@@ -1719,12 +1718,6 @@ static void refresh_details(const panel_hm_snapshot_t *state)
     set_text(detail_values[16], text);
     format_reading(text, sizeof(text), state->fields[PANEL_HM_TANK_DELTA], " K", 0);
     set_text(detail_values[17], text);
-    panel_room_control_input_t room;
-    panel_room_control_input(&room);
-    if (room.flow_min.tenths)
-        snprintf(text, sizeof(text), "%d.%d °C", room.flow_min.tenths / 10, room.flow_min.tenths % 10);
-    else strcpy(text, "--");
-    set_text(detail_values[18], text);
 }
 
 static const char *operating_status(const panel_hm_snapshot_t *state, bool tank, bool known)

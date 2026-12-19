@@ -57,18 +57,12 @@ int main(void) {
             panel_room_snapshot(panel_now_ms() + 60000, &room);
         }
         if (!strncmp(line, "sensor ", 7)) ok = panel_settings_save_room_sensor(line + 7);
-        if (sscanf(line, "floor %d", &value) == 1) {
-            panel_room_control_input_t room;
-            panel_room_control_input(&room);
-            ok = panel_flow_min_learn(room.flow_min, (panel_flow_min_t){value, 0});
-        }
         if (sscanf(line, "curve_auto %d", &value) == 1) ok = panel_settings_save_curve_auto(value != 0);
         if (sscanf(line, "start_on %d", &value) == 1) ok = panel_settings_save_powerful_enabled(false, value != 0);
         if (sscanf(line, "stop_on %d", &value) == 1) ok = panel_settings_save_powerful_enabled(true, value != 0);
         if (sscanf(line, "cutoff %d", &value) == 1) ok = panel_settings_save_powerful_stop(value);
         if (!strncmp(line, "up ", 3)) ok = panel_settings_save_cv_step(true, line + 3);
         if (!strncmp(line, "down ", 5)) ok = panel_settings_save_cv_step(false, line + 5);
-        if (sscanf(line, "margin %d", &value) == 1) ok = panel_settings_save_cv_margin(value);
         if (sscanf(line, "boost %d", &value) == 1) ok = panel_settings_save_powerful_threshold(value);
         if (sscanf(line, "prevent %d", &value) == 1) ok = panel_settings_save_independent_tank_control(value != 0);
         if (sscanf(line, "tank_goal %d", &value) == 1) ok = panel_settings_save_tank_target(value);
@@ -223,14 +217,11 @@ class ServiceTests(unittest.TestCase):
                                                             'panel_heishamon.c', 'panel_control.c', 'panel_master.c'])]
         libraries = [str(DESKTOP / 'libheisha_cjson.a'), '-L' + str(DESKTOP / 'client'),
                      '-lheisha_mqtt_client', '-Wl,-rpath,' + str(DESKTOP / 'client'), *curl, '-lm', discard]
-        # Clock-controlled tests verify the production 15/10-minute intervals.
-        compiler.append('-DCURVE_MINUTE_MS=150')
+        # Clock-controlled tests verify the production 30/15-minute intervals.
+        compiler.append('-DCURVE_MINUTE_MS=90')
         compiler.append(f'-DPANEL_MQTT_PORT={cls.local_port}')
         subprocess.run([*compiler, *sources, broker_library, str(DESKTOP / 'libheisha_settings.a'),
                         *libraries, '-o', str(cls.binary)], check=True)
-        cls.floor_binary = directory / 'service-with-floor'
-        subprocess.run([*compiler, '-DPANEL_FLOW_MIN_ENABLED=1', *sources, broker_library,
-                        str(DESKTOP / 'libheisha_settings.a'), *libraries, '-o', str(cls.floor_binary)], check=True)
         # Rebuild settings with the Android policy and deliberately omit the broker library.
         cls.external_binary = directory / 'external-only'
         subprocess.run([*compiler, '-DPANEL_MQTT_EXTERNAL_ONLY', *sources,
@@ -473,22 +464,22 @@ class ServiceTests(unittest.TestCase):
         target = "sensors/office/target_temperature"
         for key, value in (("heishamon", "bad host"), ("room_sensor", sensor), ("target_topic", "bad"),
                            ("room_target", "19.5"), ("powerful_delta", "0.3"), ("powerful_start_on", "2"), ("tank_target", "99"),
-                           ("cv_step_up", "0"), ("cv_step_down", "1441"),
-                           ("cv_margin", "invalid"), ("prevent_tank_heating", "1"), ("mqtt", "internal")):
+                           ("cv_step_up", "15"), ("cv_step_down", "10"),
+                           ("cv_up_minutes", "0"), ("cv_down_minutes", "1441"),
+                           ("prevent_tank_heating", "1"), ("mqtt", "internal")):
             observer.publish(root + key, value, qos=1, retain=True).wait_for_publish(3)
         observer.publish(target, "invalid", qos=1, retain=True).wait_for_publish(3)
         config = f"heisha-settings-v1\nmqtt=external 127.0.0.1:{port}\n"
         self.path.with_suffix(".conf.mqtt").write_text(config)
         for suffix, value in (("room", "room_sensor=sensors/other/temperature"), ("target", "room_target=200"),
                               ("listen", f"target_topic={target} 217"), ("tank", "tank_target=58"),
-                              ("cvstepup", "cv_step_up=12"), ("margin", "cv_margin=3"), ("boost", "powerful_delta=15")):
+                              ("cvupminutes", "cv_up_minutes=12"), ("boost", "powerful_delta=15")):
             self.path.with_suffix(".conf." + suffix).write_text(f"heisha-settings-v1\n{value}\n")
         first = self.start_service()
         self.until(lambda: self.command(first)["master"] and self.command(first)["prevent"])
         expected = {"room_sensor": sensor, "target_topic": target, "heishamon": "None", "room_target": "19.5",
-                    "flow_min": "0,0", "cv_offsets": "050,050,050,050,050,351,351,351,351,351",
-                    "cv_step_up": "12", "cv_step_down": "10",
-                    "cv_margin": "0.3", "curve_auto": "0", "powerful_start_on": "1", "powerful_stop_on": "1",
+                    "cv_up_minutes": "12", "cv_down_minutes": "15",
+                    "curve_auto": "0", "powerful_start_on": "1", "powerful_stop_on": "1",
                     "powerful_stop": "0.5", "powerful_delta": "1.5", "tank_target": "58", "prevent_tank_heating": "1"}
         def retained(topic, value):
             _, messages = self.connect(port, topic)
@@ -507,19 +498,10 @@ class ServiceTests(unittest.TestCase):
         mqtt_path.write_text(config)
         start_path = self.path.with_suffix(".conf.pstart")
         start_path.write_text("heisha-settings-v1\npwr_start_on=0\n")
-        margin_path = self.path.with_suffix(".conf.margin")
-        margin_path.write_text("heisha-settings-v1\ncv_margin=4\n")
-        floor_path = self.path.with_suffix(".conf.flowmin")
-        floor_path.write_text("heisha-settings-v1\nflow_min=300,0\n")
         second = self.start_service()
         self.until(lambda: self.command(second)["master"] and not self.command(first)["master"])
         self.until(lambda: self.command(second)["target"] == 21.7)
-        self.until(lambda: "flow_min=0,0" in floor_path.read_text())
-        self.assertTrue(self.command(first, "floor 270")["ok"])
-        self.until(lambda: "flow_min=270,0" in floor_path.read_text())
-        retained(root + "flow_min", "270,0")
         self.until(lambda: "pwr_start_on=1" in start_path.read_text())
-        self.until(lambda: "cv_margin=3" in margin_path.read_text())
         edits = (("host 127.0.0.1:1", "heishamon", "127.0.0.1:1", "", "heishamon=127.0.0.1:1"),
                  ("sensor sensors/hall/temperature", "room_sensor", "sensors/hall/temperature", ".room",
                   "room_sensor=sensors/hall/temperature"),
@@ -527,9 +509,8 @@ class ServiceTests(unittest.TestCase):
                  ("start_on 0", "powerful_start_on", "0", ".pstart", "pwr_start_on=0"),
                  ("stop_on 0", "powerful_stop_on", "0", ".pstop", "pwr_stop_on=0"),
                  ("cutoff 4", "powerful_stop", "0.4", ".stop", "powerful_stop=4"),
-                 ("up 17", "cv_step_up", "17", ".cvstepup", "cv_step_up=17"),
-                 ("down 8", "cv_step_down", "8", ".cvstepdown", "cv_step_down=8"),
-                 ("margin 2", "cv_margin", "0.2", ".margin", "cv_margin=2"),
+                 ("up 17", "cv_up_minutes", "17", ".cvupminutes", "cv_up_minutes=17"),
+                 ("down 8", "cv_down_minutes", "8", ".cvdownminutes", "cv_down_minutes=8"),
                  ("boost 20", "powerful_delta", "2.0", ".boost", "powerful_delta=20"),
                  ("target 225", "room_target", "22.5", ".target", "room_target=225"),
                  ("tank_goal 60", "tank_target", "60", ".tank", "tank_target=60"),
@@ -897,7 +878,7 @@ class ServiceTests(unittest.TestCase):
         self.assertTrue(self.command(first, 'heating 4')['ok'])
         self.assertEqual(commands.get(timeout=3).payload, b'4')
 
-    def test_hidden_margin_default_and_live_water_control(self):
+    def test_exact_braking_boundary_ignores_saved_margin(self):
         port = self.start_broker()
         observer, commands = self.connect(port)
         topic = "heisha_panel/service_test/cv_margin"
@@ -910,44 +891,25 @@ class ServiceTests(unittest.TestCase):
             self.path.with_suffix(".conf." + suffix).write_text(f"heisha-settings-v1\n{value}\n")
         for field in ("Heating_Mode", "Z1_Heat_Request_Temp", "ThreeWay_Valve_State"):
             self.feedback(observer, "main/" + field, "0")
-        _, changes = self.connect(port, topic)
+        observer.publish(topic, "0.4", qos=1, retain=True).wait_for_publish(3)
         service = self.start_service()
         self.until(lambda: self.command(service)["master"])
-        self.assertEqual(changes.get(timeout=5).payload, b"0.2")
-        margin = self.path.with_suffix(".conf.margin")
-        self.until(lambda: margin.exists() and "cv_margin=2" in margin.read_text())
-        observer.publish(topic, "0.4", qos=1, retain=True).wait_for_publish(3)
-        self.until(lambda: "cv_margin=4" in margin.read_text())
         self.assertTrue(self.command(service, "curve_auto 1")["ok"])
-        observer.publish(sensor, "20.3", qos=1).wait_for_publish(3)
-        self.until(lambda: self.command(service)["room"] == 20.3)
-        self.assertTrue(commands.empty())
-        observer.publish(sensor, "20.4", qos=1).wait_for_publish(3)
+        observer.publish(sensor, "20.2", qos=1).wait_for_publish(3)
         shift = "service_test/commands/SetZ1HeatRequestTemperature"
         # Retained correction alone cannot authorize an automatic step.
         with self.assertRaises(queue.Empty):
             commands.get(timeout=1.8)
         self.feedback(observer, "main/Z1_Heat_Request_Temp", "0")
-        for temperature, expected in (("20.4", "-1"), ("19.6", "0"), ("17", "1")):
-            observer.publish(sensor, temperature, qos=1).wait_for_publish(3)
-            message = commands.get(timeout=4)
-            self.assertEqual((message.topic, message.payload), (shift, expected.encode()))
-            self.feedback(observer, "main/Z1_Heat_Request_Temp", expected)
-            self.until(lambda: not self.command(service)["busy"])
-            self.assertTrue(commands.empty())
-
-        observer.publish(sensor, "20", qos=1).wait_for_publish(3)
-        self.until(lambda: self.command(service)["room"] == 20)
-        # Reaching the target on a rise gives one downward step, then holds.
-        self.assertEqual(commands.get(timeout=3).payload, b"0")
-        self.feedback(observer, "main/Z1_Heat_Request_Temp", "0")
+        message = commands.get(timeout=3)
+        self.assertEqual((message.topic, message.payload), (shift, b"-5"))
+        self.feedback(observer, "main/Z1_Heat_Request_Temp", "-5")
         self.until(lambda: not self.command(service)["busy"])
-        with self.assertRaises(queue.Empty):
-            commands.get(timeout=2)
-        observer.publish(sensor, "20.1", qos=1).wait_for_publish(3)
-        self.assertEqual(commands.get(timeout=3).payload, b"-1")
+        observer.publish(sensor, "20.21", qos=1).wait_for_publish(3)
+        message = commands.get(timeout=3)
+        self.assertEqual((message.topic, message.payload), ("service_test/commands/SetOperationMode", b"3"))
 
-    def test_cv_cycle_saves_confirmed_shift_and_restores_new_target(self):
+    def test_cv_restart_keeps_current_shift(self):
         port = self.start_broker()
         observer, commands = self.connect(port)
         sensor = "sensors/office/temperature"
@@ -963,7 +925,6 @@ class ServiceTests(unittest.TestCase):
         self.path.with_suffix(".conf.mqtt").write_text(f"heisha-settings-v1\nmqtt=external 127.0.0.1:{port}\n")
         service = self.start_service()
         self.until(lambda: self.command(service)["master"])
-        self.feedback(observer, "main/Z1_Heat_Request_Temp", "-3")
         def expect(key, payload):
             message = commands.get(timeout=6)
             self.assertEqual((message.topic, message.payload, message.retain),
@@ -972,25 +933,11 @@ class ServiceTests(unittest.TestCase):
         self.feedback(observer, "main/Powerful_Mode_Time", "0")
         expect("SetOperationMode", b"3")
         self.feedback(observer, "main/Operating_Mode_State", "3")
-        table = "050,050,201,201,201,351,351,351,351,351"
-        path = self.path.with_suffix(".conf.cvoffsets")
-        self.until(lambda: path.exists() and "cv_offsets="+table in path.read_text())
-        _, offsets = self.connect(port, root+"cv_offsets")
-        reply = offsets.get(timeout=3)
-        self.assertTrue(reply.retain)
-        self.assertEqual(reply.payload, table.encode())
-        observer.publish(root+"room_target","20.5",qos=1,retain=True).wait_for_publish(3)
-        expect("SetZ1HeatRequestTemperature", b"0")
-        # A second target edit must not restart CV on the pre-command reading.
-        observer.publish(root+"room_target","20.0",qos=1,retain=True).wait_for_publish(3)
-        observer.publish(sensor,"19.8",qos=1).wait_for_publish(3)
+        self.until(lambda: not self.command(service)["busy"])
+        observer.publish(sensor, "20.01", qos=1).wait_for_publish(3)
         with self.assertRaises(queue.Empty):
-            commands.get(timeout=.3)
-        self.feedback(observer,"main/Z1_Heat_Request_Temp","0")
-        expect("SetZ1HeatRequestTemperature", b"-3")
-        with self.assertRaises(queue.Empty):
-            commands.get(timeout=.3)
-        self.feedback(observer,"main/Z1_Heat_Request_Temp","-3")
+            commands.get(timeout=.4)
+        observer.publish(sensor, "20", qos=1).wait_for_publish(3)
         expect("SetOperationMode", b"4")
         self.feedback(observer,"main/Operating_Mode_State","4")
         self.until(lambda: not self.command(service)["busy"])
@@ -1000,8 +947,7 @@ class ServiceTests(unittest.TestCase):
         observer, commands = self.connect(port)
         for key, value in (("Z1_Sensor_Settings", "0"), ("Operating_Mode_State", "3"),
                            ("Heatpump_State", "1"), ("Defrosting_State", "0"),
-                           ("Heating_Mode", "0"), ("ThreeWay_Valve_State", "0"),
-                           ("Z1_Heat_Request_Temp", "0")):
+                           ("Heating_Mode", "0"), ("ThreeWay_Valve_State", "0")):
             self.feedback(observer, "main/" + key, value)
         root = "heisha_panel/service_test/"
         sensor = "sensors/office/temperature"
@@ -1011,9 +957,8 @@ class ServiceTests(unittest.TestCase):
         self.path.with_suffix(".conf.mqtt").write_text(f"heisha-settings-v1\nmqtt=external 127.0.0.1:{port}\n")
         service = self.start_service()
         self.until(lambda: self.command(service)["master"])
-        self.feedback(observer, "main/Z1_Heat_Request_Temp", "0")
         with self.assertRaises(queue.Empty):
-            commands.get(timeout=.5)
+            commands.get(timeout=2.5)
         self.feedback(observer, "main/Operating_Mode_State", "3")
         message = commands.get(timeout=6)
         self.assertEqual((message.topic, message.payload, message.retain),
@@ -1036,14 +981,10 @@ class ServiceTests(unittest.TestCase):
         self.feedback(observer, "main/Operating_Mode_State", "4")
         deadline = events.get(timeout=3).payload
         self.assertTrue(started + 1800000 <= int(deadline) <= int(time.time()*1000) + 1800001)
-        # A compressor restart extends the same retained wait even with Auto off.
         self.feedback(observer, "main/Compressor_Freq", "0")
-        previous = int(deadline)
-        started = int(time.time()*1000)
         self.feedback(observer, "main/Compressor_Freq", "27")
-        deadline = events.get(timeout=3).payload
-        self.assertGreater(int(deadline), previous)
-        self.assertTrue(started + 1800000 <= int(deadline) <= int(time.time()*1000) + 1800001)
+        with self.assertRaises(queue.Empty):
+            events.get(timeout=.5)
         _, replay = self.connect(port, topic)
         message = replay.get(timeout=3)
         self.assertTrue(message.retain)
@@ -1083,7 +1024,7 @@ class ServiceTests(unittest.TestCase):
                          ("service_test/commands/SetZ1HeatRequestTemperature", b"-4"))
         self.assertFalse(self.path.with_suffix(".conf.cvmax").exists())
 
-    def test_curve_lowers_only_inside_last_tenth_below_target(self):
+    def test_curve_keeps_increasing_below_target(self):
         port = self.start_broker()
         observer, commands = self.connect(port)
         for key, value in (("Z1_Sensor_Settings", "0"), ("Operating_Mode_State", "4"),
@@ -1100,7 +1041,7 @@ class ServiceTests(unittest.TestCase):
         service = self.start_service()
         self.until(lambda: self.command(service)["master"])
         self.feedback(observer, "main/Z1_Heat_Request_Temp", "0")
-        for expected, reading in (("1", "19.9"), ("2", "19.91"), ("1", "19.91"), ("2", "19.91")):
+        for expected, reading in (("1", "19.9"), ("2", "19.91"), ("3", "19.91"), ("4", "19.91")):
             message = commands.get(timeout=6)
             self.assertEqual((message.topic, message.payload),
                              ("service_test/commands/SetZ1HeatRequestTemperature", expected.encode()))
@@ -1120,7 +1061,7 @@ class ServiceTests(unittest.TestCase):
         for field in ("Heating_Mode", "Z1_Heat_Request_Temp", "ThreeWay_Valve_State"):
             self.feedback(observer, "main/" + field, "0")
         observer.publish("heisha_panel/service_test/curve_auto", "1", qos=1, retain=True).wait_for_publish(3)
-        observer.publish(sensor, '20.2', qos=1, retain=True).wait_for_publish(3)
+        observer.publish(sensor, '20.1', qos=1, retain=True).wait_for_publish(3)
         self.path.with_suffix('.conf.mqtt').write_text(f'heisha-settings-v1\nmqtt=external 127.0.0.1:{external}\n')
         self.path.with_suffix('.conf.room').write_text(f'heisha-settings-v1\nroom_sensor={sensor}\n')
         self.path.with_suffix('.conf.target').write_text('heisha-settings-v1\nroom_target=200\n')
@@ -1143,58 +1084,6 @@ class ServiceTests(unittest.TestCase):
         command = 'TX COMMAND topic="service_test/commands/SetZ1HeatRequestTemperature"'
         self.assertEqual(self.service_logs[first.pid].read_text().count(command), 1)
         self.assertEqual(self.service_logs[second.pid].read_text().count(command), 1)
-
-    def test_curve_waits_for_retained_floor_and_ignores_old_offsets(self):
-        port = self.start_broker()
-        observer, commands = self.connect(port)
-        for topic, value in (("Z1_Sensor_Settings", "0"), ("Operating_Mode_State", "4"),
-                             ("Heatpump_State", "1"), ("Defrosting_State", "0"),
-                             ("Heating_Mode", "0"), ("Z1_Heat_Request_Temp", "-2")):
-            self.feedback(observer, "main/" + topic, value)
-        root = "heisha_panel/service_test/"
-        sensor = "sensors/service_room/temperature"
-        for topic, value in ((sensor, "20"), (root + "room_sensor", sensor),
-                             (root + "room_target", "20.0"), (root + "curve_auto", "1")):
-            observer.publish(topic, value, qos=1, retain=True).wait_for_publish(3)
-        self.path.with_suffix(".conf.mqtt").write_text(f"heisha-settings-v1\nmqtt=external 127.0.0.1:{port}\n")
-        service = self.start_service(self.floor_binary)
-        self.until(lambda: self.command(service)["target_known"])
-        offsets = "050,050,050,050,050,200,200,200,200,351"
-        observer.publish(root + "curve_offsets", offsets, qos=1, retain=True).wait_for_publish(3)
-        observer.publish(root + "flow_min", "270,0", qos=1, retain=True).wait_for_publish(3)
-        # At 15 C outside, 25 + 2 K gives 27 C. A stop at 28 C learns 28 C.
-        for key, value in (("Outside_Temp", "15"), ("Z1_Heat_Curve_Target_High_Temp", "52"),
-                           ("Z1_Heat_Curve_Target_Low_Temp", "25"), ("Z1_Heat_Curve_Outside_High_Temp", "15"),
-                           ("Z1_Heat_Curve_Outside_Low_Temp", "-10"), ("Z1_Water_Target_Temp", "27")):
-            self.feedback(observer, "main/" + key, value)
-        self.feedback(observer, "main/Z1_Heat_Request_Temp", "1")
-        self.feedback(observer, "main/ThreeWay_Valve_State", "0")
-        self.until(lambda: self.command(service)["master"])
-        with self.assertRaises(queue.Empty):
-            commands.get(timeout=2)
-        observer.publish(sensor, "20.1", qos=1).wait_for_publish(3)
-        message = commands.get(timeout=5)
-        self.assertEqual((message.topic, message.payload), ("service_test/commands/SetZ1HeatRequestTemperature", b"2"))
-        self.feedback(observer, "main/Z1_Heat_Request_Temp", "2")
-        self.until(lambda: not self.command(service)["busy"])
-        observer.publish(sensor, "19.9", qos=1).wait_for_publish(3)
-        self.feedback(observer, "main/Compressor_Freq", "32")
-        self.feedback(observer, "main/Main_Outlet_Temp", "28")
-        self.until(lambda: self.command(service)["flow_known"])
-        time.sleep(.3)
-        self.feedback(observer, "main/Compressor_Freq", "0")
-        message = commands.get(timeout=5)
-        self.assertEqual((message.topic, message.payload, message.retain),
-                         ("service_test/commands/SetZ1HeatRequestTemperature", b"3", False))
-        self.feedback(observer, "main/Z1_Heat_Request_Temp", "3")
-        self.until(lambda: not self.command(service)["busy"])
-        _, retained = self.connect(port, root + "flow_min")
-        self.assertEqual(retained.get(timeout=3).payload, b"280,0")
-        path = self.path.with_suffix(".conf.flowmin")
-        self.until(lambda: path.exists() and "flow_min=280,0" in path.read_text())
-        self.feedback(observer, "main/Compressor_Freq", "0")
-        with self.assertRaises(queue.Empty):
-            commands.get(timeout=.4)
 
     def test_powerful_only_for_live_target_changes(self):
         external = self.start_broker()

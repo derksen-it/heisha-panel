@@ -35,8 +35,6 @@ bool panel_settings_powerful_stop_load(char *value, size_t capacity);
 bool panel_settings_powerful_stop_save(const char *value);
 bool panel_settings_cv_step_load(bool up, char *value, size_t capacity);
 bool panel_settings_cv_step_save(bool up, const char *value);
-bool panel_settings_cv_margin_load(char *value, size_t capacity);
-bool panel_settings_cv_margin_save(const char *value);
 
 bool panel_settings_powerful_start_on_load(char *value, size_t capacity);
 bool panel_settings_powerful_start_on_save(const char *value);
@@ -46,9 +44,3 @@ bool panel_settings_powerful_stop_on_save(const char *value);
 
 bool panel_settings_curve_auto_load(char *value, size_t capacity);
 bool panel_settings_curve_auto_save(const char *value);
-
-
-bool panel_settings_cv_offsets_load(char *value, size_t capacity);
-bool panel_settings_flow_min_load(char *value, size_t capacity);
-bool panel_settings_cv_offsets_save(const char *value);
-bool panel_settings_flow_min_save(const char *value);

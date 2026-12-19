@@ -4,7 +4,6 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "panel_switchbot.h"
-#include "panel_curve.h"
 
 #define PANEL_HEISHAMON_DEFAULT_PREFIX "panasonic_heat_pump"
 #define PANEL_HEISHAMON_DEFAULT_STALE_MS 360000
@@ -24,7 +23,6 @@ typedef enum {
     PANEL_HM_HEATING_MODE, PANEL_HM_ZONE_REQUEST,
     PANEL_HM_ZONE_SENSOR,
     PANEL_HM_HEATING_CONTROL, PANEL_HM_QUIET, PANEL_HM_POWERFUL, PANEL_HM_TANK_DELTA,
-    PANEL_HM_CURVE_HOT, PANEL_HM_CURVE_COOL, PANEL_HM_CURVE_WARM_OUT, PANEL_HM_CURVE_COLD_OUT,
     PANEL_HM_FIELD_COUNT,
 } panel_hm_field_t;
 
@@ -91,7 +89,7 @@ typedef struct {
     panel_hm_counter_reading_t counters[PANEL_HM_COUNTER_COUNT];
     panel_hm_power_source_t power_source;
     panel_hm_reading_t delta_t, curve_correction;
-    bool error_known, compressor_live;
+    bool error_known;
     char error[12];
     bool cop_known;
     float cop;
@@ -169,22 +167,12 @@ void panel_prevention_published(bool enabled);
 
 #define PANEL_POWERFUL_THRESHOLD_DEFAULT 10
 #define PANEL_POWERFUL_STOP_DEFAULT 5
-#define PANEL_CV_STEP_UP_DEFAULT 15
-#define PANEL_CV_STEP_DOWN_DEFAULT 10
+#define PANEL_CV_STEP_UP_DEFAULT 30
+#define PANEL_CV_STEP_DOWN_DEFAULT 15
 #define PANEL_CV_STEP_MAX_MINUTES 1440
 void panel_room_set_cv_step(bool up, int minutes);
-#define PANEL_CV_MARGIN_DEFAULT 2
-void panel_room_set_cv_margin(int tenths);
 void panel_room_set_powerful_enabled(bool start, bool stop);
 void panel_room_set_curve_auto(bool enabled);
-/* One shared floor for all outdoor temperatures. Zero means unlearned. */
-typedef struct { int tenths; int64_t lowered_at; } panel_flow_min_t;
-void panel_flow_min_restore(panel_flow_min_t value);
-bool panel_flow_min_take_update(panel_flow_min_t *value);
-bool panel_flow_min_learn(panel_flow_min_t previous, panel_flow_min_t value);
-void panel_offsets_restore(const panel_curve_table_t *table);
-bool panel_offsets_take_update(panel_curve_table_t *table);
-void panel_room_confirm_auto_stop(int target_tenths, int offset);
 void panel_curve_wait_for_sync(bool waiting);
 void panel_room_set_powerful_stop(int tenths);
 void panel_room_set_powerful_threshold(int tenths);
@@ -193,19 +181,16 @@ void panel_target_restore_local(int tenths, bool known);
 typedef struct {
     panel_hm_reading_t temperature, target;
     uint64_t configuration_revision;
-    uint64_t room_rise;  // A live rise pending one automatic step, zero otherwise.
+    uint64_t fell_to_target;  // Revision of a live drop to exactly the target.
     /* Nonzero only for a qualifying target edit, never a room reading alone. */
     uint64_t powerful_edit;
     int cv_step_up_minutes, cv_step_down_minutes;
-    int powerful_stop_tenths, cv_margin_tenths;
+    int powerful_stop_tenths;
     bool powerful_stop_enabled, curve_auto, curve_sync_pending;
-    int saved_offset;
-    panel_flow_min_t flow_min;
-    uint64_t heating_reset, stable_reset;
 } panel_room_control_input_t;
 /* Atomic, compact view of the same selected room and effective UI target. */
 void panel_room_control_input(panel_room_control_input_t *input);
-void panel_room_clear_rise(uint64_t rise);
+void panel_room_clear_drop(uint64_t drop);
 /* Only live MQTT feedback can confirm a command. HTTP and retained replay return revision zero. */
 uint64_t panel_heishamon_mqtt_revision(panel_hm_field_t field, int expected, bool *matches);
 

@@ -82,7 +82,7 @@ panel waits for a live reading for heating control.
 ## Shared settings
 
 Use `heisha_panel/<prefix>/` before each suffix below. For example, the
-default topic for the upward interval is `heisha_panel/panasonic_heat_pump/cv_step_up`.
+default topic for the upward interval is `heisha_panel/panasonic_heat_pump/cv_up_minutes`.
 Change [step intervals from the desktop app](desktop.md#automatic-step-intervals).
 
 | Topic suffix | Value |
@@ -91,14 +91,11 @@ Change [step intervals from the desktop app](desktop.md#automatic-step-intervals
 | `room_sensor` | Room temperature topic or `None` |
 | `target_topic` | External room target topic or `None` |
 | `room_target` | Panel room target in °C, e.g. `20.5` |
-| `cv_step_up` | Minimum wait before an automatic +1 K step, 1–1440 whole minutes, default `15`. |
-| `cv_step_down` | Minimum wait before an automatic −1 K step, 1–1440 whole minutes, default `10`. |
-| `cv_margin` | Auto stop and restart margin in °C, 0.1–30.0, default `0.2`. |
+| `cv_up_minutes` | Minimum wait before an automatic +1 K step, 1–1440 whole minutes, default `30`. |
+| `cv_down_minutes` | Minimum wait before an automatic −1 K step, 1–1440 whole minutes, default `15`. |
 | `powerful_start_on` | Automatic Powerful start, 1 for On or 0 for Off |
 | `powerful_stop_on` | Automatic Powerful stop, 1 for On or 0 for Off |
 | `curve_auto` | Automatic curve shift and CV switching, 1 for On or 0 for Off |
-| `cv_offsets` | Saved restart shifts by room target, default 0 K. Ten comma-separated thresholds in tenths of a degree. |
-| `flow_min` | Reserved setting, default `0,0`. It has no effect on heating. |
 | `powerful_delta` | Powerful start threshold in °C, e.g. `1.0` |
 | `powerful_stop` | Powerful stop threshold in °C, e.g. `0.5` |
 | `tank_target` | Tank goal in whole °C |

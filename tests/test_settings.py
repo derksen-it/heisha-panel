@@ -34,9 +34,7 @@ HARNESS = r'''
 #include <stdlib.h>
 static bool applied_dhw;
 static const char stop_topic[] = "heisha_panel/panasonic_heat_pump/powerful_stop_on";
-static const char offset_topic[] = "heisha_panel/panasonic_heat_pump/cv_offsets";
-static const char up_topic[] = "heisha_panel/panasonic_heat_pump/cv_step_up";
-static const char min_topic[] = "heisha_panel/panasonic_heat_pump/flow_min";
+static const char up_topic[] = "heisha_panel/panasonic_heat_pump/cv_up_minutes";
 static char published_stop;
 static bool capture_stop(const char *topic, const char *payload) {
     if (!strcmp(topic, stop_topic)) published_stop = payload[0];
@@ -76,18 +74,8 @@ int main(void) {
         }
         else if (!strncmp(command, "curve_auto ", 11)) ok = panel_settings_save_curve_auto(command[11] == '1');
         else if (!strncmp(command, "stop_on ", 8)) ok = panel_settings_save_powerful_enabled(true, command[8] == '1');
-        else if (!strncmp(command, "remember ", 9)) panel_room_confirm_auto_stop(190, atoi(command + 9));
-        else if (!strncmp(command, "offsets ", 8))
-            panel_settings_sync_receive(offset_topic, command + 8, strlen(command + 8), false);
-        else if (!strncmp(command, "learn_min ", 10)) {
-            panel_room_control_input_t room;
-            panel_room_control_input(&room);
-            ok = panel_flow_min_learn(room.flow_min, (panel_flow_min_t){atoi(command + 10), 0});
-        }
         else if (!strncmp(command, "up_echo ", 8))
             panel_settings_sync_receive(up_topic, command + 8, strlen(command + 8), false);
-        else if (!strncmp(command, "min_echo ", 9))
-            panel_settings_sync_receive(min_topic, command + 9, strlen(command + 9), false);
         else if (!strncmp(command, "echo ", 5)) panel_settings_sync_receive(stop_topic, command + 5, 1, false);
         else if (!strcmp(command, "publish")) {
             published_stop = 0;
@@ -96,7 +84,6 @@ int main(void) {
         else if (!strncmp(command, "cutoff ", 7)) ok = panel_settings_save_powerful_stop(atoi(command + 7));
         else if (!strncmp(command, "up ", 3)) ok = panel_settings_save_cv_step(true, command + 3);
         else if (!strncmp(command, "down ", 5)) ok = panel_settings_save_cv_step(false, command + 5);
-        else if (!strncmp(command, "margin ", 7)) ok = panel_settings_save_cv_margin(atoi(command + 7));
         else if (!strncmp(command, "boost ", 6)) ok = panel_settings_save_powerful_threshold(atoi(command + 6));
         else if (!strncmp(command, "tank ", 5)) ok = panel_settings_save_tank_target(atoi(command + 5));
         else if (!strncmp(command, "dhw ", 4)) ok = panel_settings_save_independent_tank_control(atoi(command + 4) != 0);
@@ -135,16 +122,12 @@ int main(void) {
             cJSON_AddItemToArray(ids, cJSON_CreateString(sharing.ids[i]));
         panel_room_control_input_t room_input;
         panel_room_control_input(&room_input);
-        cJSON_AddNumberToObject(root, "saved_offset", room_input.saved_offset);
-        cJSON_AddNumberToObject(root, "minimum", room_input.flow_min.tenths);
-        cJSON_AddNumberToObject(root, "lowered", room_input.flow_min.lowered_at);
         cJSON_AddBoolToObject(root, "curve_auto", room_input.curve_auto);
         cJSON_AddBoolToObject(root, "stop_on", state.powerful_stop_enabled);
         cJSON_AddNumberToObject(root, "published_stop", published_stop ? published_stop - '0' : -1);
         cJSON_AddNumberToObject(root, "cutoff", state.powerful_stop_tenths);
         cJSON_AddNumberToObject(root, "up", room_input.cv_step_up_minutes);
         cJSON_AddNumberToObject(root, "down", room_input.cv_step_down_minutes);
-        cJSON_AddNumberToObject(root, "margin", room_input.cv_margin_tenths);
         cJSON_AddNumberToObject(root, "boost", state.powerful_threshold_tenths);
         cJSON_AddBoolToObject(root, "dhw", applied_dhw);
         cJSON_AddBoolToObject(root, "slow_write", atomic_load(&slow_write));
@@ -206,43 +189,6 @@ class SettingsTest(unittest.TestCase):
         self.assertFalse(self.command(probe, "echo 0")["stop_on"])  # Later peer change.
         self.assertEqual(self.command(probe, "publish")["published_stop"], -1)
 
-    def test_cv_offset_persistence_and_pending_edits(self):
-        path = Path(str(self.path) + ".cvoffsets")
-        path.parent.mkdir(parents=True, exist_ok=True)
-        for text in ("bad", "050,050,050,050,050,351,351,351,351,350",
-                     "049,050,050,050,050,351,351,351,351,351"):
-            path.write_text(f"heisha-settings-v1\ncv_offsets={text}\n")
-            self.assertEqual(self.command(self.probe(), "target 190")["saved_offset"], 0)
-        table = "050,050,050,050,050,190,190,351,351,351"
-        path.write_text(f"heisha-settings-v1\ncv_offsets={table}\n")
-        probe = self.probe()
-        self.assertEqual(self.command(probe)["saved_offset"], 2)
-        self.assertEqual(self.command(probe, "remember -2")["saved_offset"], -2)
-        self.assertEqual(self.command(probe, "offsets " + table)["saved_offset"], -2)
-        self.command(probe, "publish")
-        self.assertEqual(self.command(probe, "offsets " + table)["saved_offset"], 2)
-        self.assertEqual(self.command(probe, "offsets invalid")["saved_offset"], 2)
-
-    def test_flow_min_pending_and_peer_updates(self):
-        probe = self.probe()
-        self.assertEqual(self.command(probe, "learn_min 270")["minimum"], 270)
-        self.command(probe, "publish")
-        self.assertEqual(self.command(probe, "learn_min 280")["minimum"], 280)
-        self.assertEqual(self.command(probe, "min_echo 270,0")["minimum"], 280)
-        self.command(probe, "publish")
-        self.assertEqual(self.command(probe, "min_echo 270,0")["minimum"], 270)
-        self.assertEqual(self.command(probe, "min_echo 900,0")["minimum"], 270)
-
-    def test_flow_min_preference(self):
-        path = Path(str(self.path) + ".flowmin")
-        path.parent.mkdir(parents=True, exist_ok=True)
-        for value in ("0,1", "801,0", "300", "20,0", "300,-1", "300,1735689600x", "300,0,1"):
-            path.write_text(f"heisha-settings-v1\nflow_min={value}\n")
-            self.assertEqual(self.command(self.probe())["minimum"], 0)
-        path.write_text("heisha-settings-v1\nflow_min=274,1735689600\n")
-        state = self.command(self.probe())
-        self.assertEqual((state["minimum"], state["lowered"]), (274, 1735689600))
-
     def test_curve_auto_preference(self):
         probe = self.probe()
         self.assertFalse(self.command(probe)["curve_auto"])
@@ -260,29 +206,26 @@ class SettingsTest(unittest.TestCase):
         self.assertEqual(self.command(probe, "up_echo 4")["up"], 4)
         self.assertEqual(self.command(probe, "up_echo 1.5")["up"], 4)
 
+    def test_previous_intervals_do_not_override_new_defaults(self):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        for suffix, key, value in (("cvstepup", "cv_step_up", 15), ("cvstepdown", "cv_step_down", 10)):
+            Path(str(self.path) + "." + suffix).write_text(f"heisha-settings-v1\n{key}={value}\n")
+        state = self.command(self.probe())
+        self.assertEqual((state["up"], state["down"]), (30, 15))
+
     def test_cv_step_intervals(self):
         probe = self.probe()
         state = self.command(probe)
-        self.assertEqual((state["up"], state["down"]), (15, 10))
+        self.assertEqual((state["up"], state["down"]), (30, 15))
         for key, minutes in (("up", 1440), ("down", 1)):
             self.assertTrue(self.command(probe, f"{key} {minutes}")["ok"])
             for invalid in ("0", "-1", "1441", "5.5", "10m", "99999999999"):
                 self.assertFalse(self.command(probe, f"{key} {invalid}")["ok"])
         state = self.command(self.probe())
         self.assertEqual((state["up"], state["down"]), (1440, 1))
-        Path(str(self.path) + ".cvstepup").write_text("heisha-settings-v1\ncv_step_up=0\n")
+        Path(str(self.path) + ".cvupminutes").write_text("heisha-settings-v1\ncv_up_minutes=0\n")
         state = self.command(self.probe())
-        self.assertEqual((state["up"], state["down"]), (15, 1))
-
-    def test_cv_margin(self):
-        probe = self.probe()
-        self.assertEqual(self.command(probe)["margin"], 2)
-        self.assertTrue(self.command(probe, "margin 3")["ok"])
-        self.assertEqual(self.command(self.probe())["margin"], 3)
-        for value in (0, -1, 301):
-            self.assertFalse(self.command(probe, f"margin {value}")["ok"])
-        Path(str(self.path) + ".margin").write_text("heisha-settings-v1\ncv_margin=bad\n")
-        self.assertEqual(self.command(self.probe())["margin"], 2)
+        self.assertEqual((state["up"], state["down"]), (30, 1))
 
     def test_powerful_stop(self):
         probe = self.probe()
@@ -532,8 +475,6 @@ class SettingsTest(unittest.TestCase):
             (5,"Main_Inlet_Temp",28.5),(6,"Main_Outlet_Temp",32.25),(7,"Main_Target_Temp",32),
             (8,"Compressor_Freq",38),(9,"DHW_Target_Temp",48),(10,"DHW_Temp",46),
             (22,"DHW_Heat_Delta",-8),
-            (29,"Z1_Heat_Curve_Target_High_Temp",52),(30,"Z1_Heat_Curve_Target_Low_Temp",25),
-            (31,"Z1_Heat_Curve_Outside_High_Temp",15),(32,"Z1_Heat_Curve_Outside_Low_Temp",-10),
             (11,"Operations_Hours",4294967295),(12,"Operations_Counter",445),(14,"Outside_Temp",7),
             (15,"Heat_Power_Production",4800),(16,"Heat_Power_Consumption",1200),
             (20,"ThreeWay_Valve_State",0),(26,"Defrosting_State",0),(27,"Z1_Heat_Request_Temp",-4),

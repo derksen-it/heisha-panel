@@ -26,63 +26,57 @@ enabled, the panel can restart heating after a manual stop.
 
 ## When the offset changes
 
-The panel moves one step at a time between −5 K and +5 K. With a target
-of **19.0 °C** and the default **0.2 °C** margin, these are the usual results.
+Let **T** be your room target. With heating enabled and **T = 19.0 °C**,
+the panel uses these rules. The offset stays between −5 K and +5 K.
 
-| Room temperature | What happens when heating is enabled |
+| Room reading | Action |
 | --- | --- |
-| 18.8 °C rises to 18.9 °C | Heating can still increase. This rise does not trigger a decrease. |
-| 18.9 °C rises to 19.0 °C | Lower the offset once by 1 K when the interval allows. |
-| Steady at 19.0 °C after that step | Hold the offset. |
-| Above 19.0 °C through 19.2 °C | Lower the offset by 1 K at each downward interval. |
-| Above 19.2 °C | Request a heating stop without waiting for the next step. |
+| Below 19.0 °C | Raise the offset by 1 K every 30 minutes, even if the room is warming up. |
+| Falling from above to exactly 19.0 °C | Raise by 1 K once if the timer allows it. |
+| Rising to or steady at 19.0 °C | Keep the current offset. |
+| Above 19.0 °C and below 19.2 °C | Lower by 1 K every 15 minutes. |
+| Exactly 19.2 °C | Set the offset directly to −5 K and leave heating enabled. |
+| Above 19.2 °C | Switch off space heating even if the compressor has stopped. |
 
-Below target, the normal direction is up. A rising reading can reverse the
-next step only when it is **strictly above target minus 0.1 °C**. The panel
-uses the full sensor reading. For example, 18.91 °C qualifies even if the
-screen rounds it to 18.9 °C.
-
-If the downward step has to wait, equal readings keep it pending. Several
-rises count as one. A temperature drop, target change or interruption of
-automatic control cancels the pending rise.
+The panel uses the sensor reading before display rounding. For example,
+19.19 °C, 19.20 °C and 19.21 °C can all appear as 19.2 °C on screen.
+They trigger a regular decrease, maximum reduction and a stop respectively.
 
 ## Timing and warm-up
 
-| Automatic change | Default minimum wait |
-| --- | --- |
-| Raise by 1 K | 15 minutes |
-| Lower by 1 K | 10 minutes |
-| Raise after space heating starts or the compressor restarts during heating | At least 30 minutes from the latest start |
+The first regular interval starts when Auto can control heating. After
+each offset command, the next direction determines the wait. For example,
+if Auto lowers the offset at 12:00, the next regular decrease can happen
+at 12:15 and the next increase at 12:30. A drop to T during the wait
+does not schedule a later increase while the room stays at T.
 
-For the first step, timing begins when the panel can control heating. After
-that, count from the last automatic step sent to the pump. The **next**
-direction determines the wait. Changing direction or editing the intervals
-keeps the elapsed time. The panel never sends several steps to catch up.
-
-The warm-up period blocks increases only. Each observed compressor restart
-from 0 Hz starts another 30 minutes. A change between two positive speeds
-does not. Both the upward interval and warm-up must finish before an increase.
-A new master starts its own step interval and uses the remaining shared
-warm-up time.
-
-Use [desktop startup options](desktop.md#automatic-step-intervals) to
-adjust the two regular intervals for all panels.
+Use the [desktop options](desktop.md#automatic-step-intervals) to change
+the 30 and 15 minute defaults. The immediate reduction at T + 0.2 °C
+and the stop above it bypass both intervals.
 
 ## Stops and restarts
 
-With a 19.0 °C target, Auto stops heating **above 19.2 °C** and restarts
-it **at or below 18.8 °C**. The [shared margin](mqtt.md#shared-settings)
-sets both boundaries. In Heat + Tank, the pump switches to Tank only.
-In Heat, it powers off.
+When the room reaches T + 0.2 °C, the minimum offset gives the pump a
+chance to stop its compressor on its own. If the pump does not confirm
+−5 K, Auto retries up to twice at 30-second intervals while the reading
+stays at that boundary. Check the pump and MQTT connection if the
+reported offset still differs.
 
-After a confirmed stop, the panel remembers the offset for that room
-target. Before restarting, it restores the saved offset for the **current**
-target and waits for confirmation. This restore can exceed 1 K. The initial
-offset is 0 K. If a switch or restore goes unconfirmed, the panel checks
-the current demand again and can retry after 30 seconds.
+Above T + 0.2 °C, Auto requests a stop without waiting for offset
+confirmation or a retry. In **Heat + Tank**, the pump switches to Tank
+only. In **Heat**, it powers off.
 
-Auto also checks whether heating should restart after a reboot, reconnect
-or change of master. The same rules apply day and night.
+Heating stays off until the room reaches **T or lower**. Auto then
+restarts heating without changing the offset. If the offset is still
+−5 K, heating restarts at −5 K. Auto checks demand again
+after a reboot, reconnect or change of master. An unconfirmed switch may
+be retried after 30 seconds. Auto needs a live offset reading to adjust
+the curve. It can switch heating on and off without that reading.
+
+For **30 minutes after space heating switches on**, including a manual
+start, Auto can lower the offset but cannot raise it. A compressor restart
+while heating remains enabled leaves this timer unchanged. A new master
+uses the remaining warm-up time.
 
 ## Manual adjustments
 

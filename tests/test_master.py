@@ -34,7 +34,7 @@ static bool reject_curve;
 static bool curve_auto;
 void panel_room_control_input(panel_room_control_input_t *input) {
     *input = (panel_room_control_input_t){
-        .curve_auto = curve_auto, .cv_margin_tenths = 2, .powerful_edit = powerful_edit, .powerful_stop_tenths = 5, .powerful_stop_enabled = true,
+        .curve_auto = curve_auto, .powerful_edit = powerful_edit, .powerful_stop_tenths = 5, .powerful_stop_enabled = true,
         .temperature = {.known = true, .value = measured},
         .target = {.known = true, .value = 20.5f}
     };
@@ -81,6 +81,7 @@ void panel_heishamon_snapshot(uint64_t now, panel_hm_snapshot_t *state) {
     state->fields[PANEL_HM_ZONE_SENSOR] = (panel_hm_reading_t){.known=true, .value=sensor};
     state->fields[PANEL_HM_ZONE_REQUEST] = (panel_hm_reading_t){.known=true, .value=20};
     state->curve_correction = (panel_hm_reading_t){.known = sensor == 0, .value = correction};
+    state->fields[PANEL_HM_HEATING_MODE].known = true;
     state->fields[PANEL_HM_MODE].known = true;
     state->fields[PANEL_HM_MODE].value = reported_mode;
     state->fields[PANEL_HM_POWER_STATE].known = true;

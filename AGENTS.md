@@ -18,12 +18,8 @@ Keep exactly one firmware build profile per board, `s3` for the ESP32-S3
 and `p4` for the ESP32-P4. Create an additional profile for either board
 only if the user explicitly requests it.
 
-## S3 Bluetooth and flow minimum — December 17, 2026
+## S3 Bluetooth — December 17, 2026
 
-- Desktop, Android, P4 and S3 all skip learning and applying the minimum
-  water temperature, including automatic restarts. Keep the saved and synchronized
-  `flow_min` value intact. `PANEL_FLOW_MIN_ENABLED` in `main/panel_room.h`
-  defaults to 0 everywhere. Only host tests enable the dormant algorithm.
 - The S3 uses consecutive 80 ms active scan windows. P4 keeps 80 ms per
   100 ms. A weak Meter Plus sometimes delivers only the manufacturer frame.
   For a selected or locally shared meter, accept the 11-byte SwitchBot
@@ -33,7 +29,7 @@ only if the user explicitly requests it.
   fragment limit, 60-second expiry and per-panel sharing permissions.
 - Refresh HTTP-only TOP111 five seconds before expiry for freshness
   intervals of at least one minute. Waiting until expiry interrupted
-  eligibility and restarted the five-minute timer during the HTTP read.
+  eligibility and restarted the step timer during the HTTP read.
   Keep the original expiry if the refresh fails.
 - S3 OTA verified on ota_0. From 08:09 to 09:55 the USB log showed
   674 direct readings with a maximum gap of 54.1 seconds. Live MQTT
@@ -227,45 +223,34 @@ only if the user explicitly requests it.
   Heat + Tank, valve on CV, defrost Off and no known fault. Recheck at
   dispatch and require fresh matching MQTT feedback. Disable manual curve
   edits during Auto. Manual CV and tank switches remain independent.
-- Keep the hidden shared `cv_margin` (default 0.2 °C, range 0.1–30.0 °C)
-  in integer tenths locally and decimal °C on `heisha_panel/<prefix>/cv_margin`.
-  Stop CV immediately strictly above target plus margin. Switch Heat + Tank
-  to Tank only or power off in Heat. Restart only at or below the current
-  target minus margin. As of December 17, Auto must resume control after
-  manual CV stops, reboots, MQTT reconnects, master changes and missed
-  confirmations. Require live off-state feedback. Re-evaluate the current
-  demand and retry an unchanged switch or restore after 30 seconds if needed.
-  Regular corrections use the intervals below. Never infer success
-  or learn a stop offset from an unconfirmed command.
-- Hidden shared preferences `cv_step_up` (default 15) and `cv_step_down`
-  (default 10) control regular Auto steps on all platforms. Use 1–1440
+- Compare the full room reading to the target T and T + 0.2 °C.
+  Below T increase by 1 K. On a live drop from above to exactly T,
+  allow one increase only if already due. Hold on steady or rising
+  readings at T. Above T and below T + 0.2 °C decrease by 1 K.
+  At exactly T + 0.2 °C request −5 K immediately, even from −4 K.
+  Allow at most three sends 30 seconds apart per continuous braking
+  demand. Check drop eligibility at sample time. A pending Quiet
+  acknowledgement must never delay braking or a stop.
+  Above that boundary stop CV regardless of compressor state. In
+  Heat + Tank switch to Tank only. In Heat switch power off.
+  Restart at or below T using the current offset without restoring or
+  learning offsets. Require live off feedback and recheck demand before
+  retrying an unconfirmed switch after 30 seconds.
+- Hidden shared preferences `cv_up_minutes` (default 30) and `cv_down_minutes`
+  (default 15) control regular Auto steps on all platforms. Use 1–1440
   whole minutes as decimal strings in NVS and retained MQTT under
-  `heisha_panel/<prefix>/`. Desktop and Android use `.cvstepup` and
-  `.cvstepdown`. Desktop arguments `--offset-up-minutes` and
+  `heisha_panel/<prefix>/`. Desktop and Android use `.cvupminutes` and
+  `.cvdownminutes`. Desktop arguments `--offset-up-minutes` and
   `--offset-down-minutes` each count as an explicit edit even when equal
   to local storage. Keep elapsed time on edits and recheck before dispatch.
-- The hidden shared preference `cv_offsets` stores restart shifts for 5.0–35.0 °C
-  room targets at 0.1 °C resolution, default 0 K throughout. Store in NVS
-  `cv_offsets` or desktop/Android `.cvoffsets` and retain on MQTT under
-  `heisha_panel/<prefix>/cv_offsets`. Encode ten ordered first targets for
-  −4 through +5 K as three-digit tenths separated by commas, 351 for never.
-  Save the last confirmed shift for the stop target on fresh stop confirmation.
-  Adjust conflicting entries so shifts never decrease with increasing targets.
-  Restore the current target's shift before restarting
-  CV. Require live TOP27 confirmation. Only this restore may jump
-  multiple K. Restart regular step timing when CV resumes.
-  Revalidate queued restores against the current target at dispatch. A discarded
-  restore must not block a replacement with the same shift. After publication,
-  recompute the required shift after target changes and timeouts. Before
-  enabling CV, require a newer live TOP27 matching the current requirement.
-  A missing echo of an obsolete shift must not block control indefinitely.
-- Block upward automatic steps for 30 minutes after an observed CV
-  off-to-on transition, including manual starts. While CV is enabled, restart
-  the same 30-minute wait on each observed TOP8 transition from 0 Hz to a
-  positive frequency. Neither sample may be retained replay. The first
-  positive reading and speed changes while running do not count. A compressor
-  stop alone does not clear the wait. Track mode, power and compressor
-  feedback in RAM independently of Auto, master role and valve position.
+  Count from eligibility or the last dispatch. The next direction
+  determines the interval. Require live matching TOP27 only for offset
+  writes. CV switches still require weather compensation, water control
+  and valid pump state. Ignore the previous interval keys and learned
+  values, including retained MQTT messages.
+- Block increases for 30 minutes after a CV off-to-on transition,
+  including manual starts. Track mode and power independently of Auto
+  and master role. Compressor cycles must never change this timer.
   A first observation of already active CV does not establish a start.
   Share the running timer as retained runtime state, not a preference.
   Only the master publishes `heisha_panel/<prefix>/cv_warmup_until`
@@ -276,49 +261,8 @@ only if the user explicitly requests it.
   Replayed on-state feedback must never restart the full interval.
   After a missed stop and restart, a newer valid deadline supersedes
   the old running timer. Ignore delayed older deadlines.
-  Recheck at dispatch. Preserve downward steps, pre-start shift restoration
-  and manual controls. Test both Heat and Heat + Tank in test_tank_control.py.
-- Compare unrounded readings. A live rise requests one downward step
-  only when the new reading is strictly above the effective target minus
-  0.1 °C. At 18.9 °C with a 19.0 °C target, keep the normal upward rule.
-  Keep a qualifying rise in RAM across equal readings, coalesce further
-  rises and cancel on a drop, target change or loss of eligibility. Recheck at dispatch and
-  consume only the rise covered by the sent step. Stop CV first above
-  the stop margin. Otherwise, without a pending rise, move toward +5 K
-  below target, hold at equality and move toward −5 K above target.
-  From eligibility or the last regular dispatch, wait `cv_step_up` minutes for
-  +1 K and `cv_step_down` minutes for −1 K. Use the next step's direction without
-  restarting the timer on reversals. Reject a queued step if TOP27 changed
-  before dispatch. Take one 1 K step from live TOP27 feedback after target crossings,
-  weather changes and changes to the learned minimum. Avoid catch-up steps.
-  Track replay per parameter. Only a live MQTT revision can confirm
-  any command, including Powerful, Quiet, heating control and tank targets.
-  Keep regular step timing in RAM only.
-  Ignore old `curve_offsets` storage and MQTT messages. No nighttime table
-  or internal thermostat writes.
-- The hidden shared preference `flow_min` remains synchronized while
-  learning and enforcement are disabled. Store and retain one CSV of water temperature in
-  tenths of °C (50–800) and UTC Unix seconds of the last decrease (0 for none).
-  Default `0,0` means unlearned. Use NVS `flow_min` or desktop/Android
-  `.flowmin`. Show the learned value read-only in Heat pump details.
-- When re-enabled, only the master learns the minimum, day and night. Require live compressor
-  feedback, active CV, no intentional shutdown, tank heating, fault or defrost.
-  On Heating to Idle below the room target with TOP6 at least 1 °C above
-  TOP42 (fallback TOP7), require the same water target as the last heating
-  observation. Add 1 °C to the minimum, initially to the reported target.
-  Skip unreachable increases. After three continuous hours limited
-  by the floor without a room temperature drop, try 1 °C lower at most once
-  per 24 hours with a valid clock. A saturated +5 K that cannot reach the
-  minimum does not count.
-- With the minimum enabled, interpolate TOP29–32 at TOP14 clamped to the outdoor endpoints. Round
-  the required shift up to whole K and respect −5 to +5 K. Recheck at
-  dispatch. Off target, move one step toward the higher of room goal and minimum
-  shift. Only at exactly 0.2 °C above the room target, bypass the learned minimum
-  without changing it or counting this time toward the three-hour trial.
-  Keep curve validation and the configured stop margin in effect.
-  Recalculate on weather changes and after late feedback.
-  Cover timing and direction changes in test_tank_control.py and retained
-  state, master handover and commands in test_mqtt_service.py.
+  Recheck at dispatch. Preserve decreases and manual controls.
+  Only live MQTT feedback can confirm commands.
 - Keep round power buttons on the CV and TANK home and detail cards.
   Use the shared LVGL slide switch elsewhere. All power controls show
   confirmed state. Keep multi-option duration and level selectors as buttons.

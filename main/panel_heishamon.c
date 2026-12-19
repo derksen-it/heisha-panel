@@ -14,21 +14,15 @@
 #include <string.h>
 
 /* One fixed-size model, protected across the MQTT worker and the LVGL thread. */
-static uint64_t revision, powerful_edit, room_rise;
+static uint64_t revision, powerful_edit, fell_to_target;
 static struct { bool configured, enabled, pending, synced; } prevention;
 static int shared_target_tenths;
 static bool shared_target_received;
 static int powerful_threshold = PANEL_POWERFUL_THRESHOLD_DEFAULT;
 static bool curve_auto, curve_sync_pending;
-static uint64_t heating_reset, stable_reset;
-static panel_curve_table_t offsets = PANEL_CURVE_ZERO;
-static bool offsets_dirty;
-static panel_flow_min_t flow_min;
-static bool flow_min_dirty;
 static bool powerful_start_enabled = true, powerful_stop_enabled = true;
-static int cv_step_up = PANEL_CV_STEP_UP_DEFAULT;
-static int cv_step_down = PANEL_CV_STEP_DOWN_DEFAULT;
-static int cv_margin = PANEL_CV_MARGIN_DEFAULT;
+static int cv_up_minutes = PANEL_CV_STEP_UP_DEFAULT;
+static int cv_down_minutes = PANEL_CV_STEP_DOWN_DEFAULT;
 static int powerful_stop = PANEL_POWERFUL_STOP_DEFAULT;
 static struct { panel_tank_goal_t value; bool publish, dirty, published_this_session; } tank_goal;
 static pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
@@ -90,10 +84,6 @@ static const panel_hm_definition_t definitions[PANEL_HM_PARAMETER_COUNT] = {
     [PANEL_HM_QUIET] = {"main/Quiet_Mode_Level", "TOP18", 0, 3, true},
     [PANEL_HM_POWERFUL] = {"main/Powerful_Mode_Time", "TOP17", 0, 3, true},
     [PANEL_HM_TANK_DELTA] = {"main/DHW_Heat_Delta", "TOP22", -12, -2, true},
-    [PANEL_HM_CURVE_HOT] = {"main/Z1_Heat_Curve_Target_High_Temp", "TOP29", 5, 80, true},
-    [PANEL_HM_CURVE_COOL] = {"main/Z1_Heat_Curve_Target_Low_Temp", "TOP30", 5, 80, true},
-    [PANEL_HM_CURVE_WARM_OUT] = {"main/Z1_Heat_Curve_Outside_High_Temp", "TOP31", -60, 65, true},
-    [PANEL_HM_CURVE_COLD_OUT] = {"main/Z1_Heat_Curve_Outside_Low_Temp", "TOP32", -60, 65, true},
     [PANEL_HM_FIELD_COUNT + 0] = {"main/Operations_Hours", "TOP11", 0, 0, true},
     [PANEL_HM_FIELD_COUNT + 1] = {"main/Operations_Counter", "TOP12", 0, 0, true},
     [PANEL_HM_FIELD_COUNT + 2] = {"main/Room_Heater_Operations_Hours", "TOP90", 0, 0, true},
@@ -137,7 +127,7 @@ bool panel_heishamon_configure(const char *value, uint64_t expiry)
     if (pthread_mutex_lock(&mutex) != 0) return false;
     memcpy(prefix, value, length + 1);
     stale_ms = expiry;
-    room_rise = 0;
+    fell_to_target = 0;
     memset(&model, 0, sizeof(model));
     powerful_edit = 0;
     memset(&tank_goal, 0, sizeof(tank_goal));
@@ -185,64 +175,6 @@ void panel_room_set_powerful_enabled(bool start, bool stop)
     pthread_mutex_unlock(&mutex);
 }
 
-void panel_flow_min_restore(panel_flow_min_t value)
-{
-    pthread_mutex_lock(&mutex);
-    if (flow_min.tenths != value.tenths) ++stable_reset;
-    flow_min = value;
-    flow_min_dirty = false;
-    pthread_mutex_unlock(&mutex);
-}
-
-bool panel_flow_min_take_update(panel_flow_min_t *value)
-{
-    pthread_mutex_lock(&mutex);
-    bool changed = flow_min_dirty;
-    *value = flow_min;
-    flow_min_dirty = false;
-    pthread_mutex_unlock(&mutex);
-    return changed;
-}
-
-bool panel_flow_min_learn(panel_flow_min_t previous, panel_flow_min_t value)
-{
-    pthread_mutex_lock(&mutex);
-    bool current = flow_min.tenths == previous.tenths && flow_min.lowered_at == previous.lowered_at;
-    if (current) {
-        flow_min = value;
-        flow_min_dirty = true;
-    }
-    pthread_mutex_unlock(&mutex);
-    return current;
-}
-
-void panel_offsets_restore(const panel_curve_table_t *table)
-{
-    pthread_mutex_lock(&mutex);
-    offsets = *table;
-    offsets_dirty = false;
-    pthread_mutex_unlock(&mutex);
-}
-
-bool panel_offsets_take_update(panel_curve_table_t *table)
-{
-    pthread_mutex_lock(&mutex);
-    bool changed = offsets_dirty;
-    *table = offsets;
-    offsets_dirty = false;
-    pthread_mutex_unlock(&mutex);
-    return changed;
-}
-
-void panel_room_confirm_auto_stop(int target_tenths, int offset)
-{
-    if (target_tenths < 50 || target_tenths > 350 ||
-        offset < -5 || offset > 5) return;
-    pthread_mutex_lock(&mutex);
-    if (panel_curve_update(&offsets, target_tenths, offset)) offsets_dirty = true;
-    pthread_mutex_unlock(&mutex);
-}
-
 void panel_curve_wait_for_sync(bool waiting)
 {
     pthread_mutex_lock(&mutex);
@@ -254,9 +186,8 @@ void panel_room_set_curve_auto(bool enabled)
 {
     pthread_mutex_lock(&mutex);
     if (enabled != curve_auto) {
-        room_rise = 0;
+        fell_to_target = 0;
         ++model.function_revision;
-        ++heating_reset;
         ++room_control_revision;
     }
     curve_auto = enabled;
@@ -267,15 +198,8 @@ void panel_room_set_cv_step(bool up, int minutes)
 {
     if (minutes < 1 || minutes > PANEL_CV_STEP_MAX_MINUTES) return;
     pthread_mutex_lock(&mutex);
-    if (up) cv_step_up = minutes;
-    else cv_step_down = minutes;
-    pthread_mutex_unlock(&mutex);
-}
-
-void panel_room_set_cv_margin(int tenths)
-{
-    pthread_mutex_lock(&mutex);
-    cv_margin = tenths;
+    if (up) cv_up_minutes = minutes;
+    else cv_down_minutes = minutes;
     pthread_mutex_unlock(&mutex);
 }
 
@@ -313,9 +237,8 @@ static void expire_meters(uint64_t now)
     if (room_model.temperature.known && now >= room_model.temperature.updated_ms + 60000 &&
         panel_room_meter_id(room_model.selected)) {
         room_model.temperature.known = false;
-        room_rise = 0;
+        fell_to_target = 0;
         powerful_edit = 0;
-        ++stable_reset;
     }
 }
 
@@ -331,7 +254,7 @@ static bool exceeds_powerful_threshold(panel_hm_reading_t target)
 static void target_changed(panel_hm_reading_t target, bool live_edit)
 {
     expire_meters(panel_now_ms());
-    room_rise = 0;
+    fell_to_target = 0;
     ++room_control_revision;
     powerful_edit = powerful_start_enabled && live_edit && exceeds_powerful_threshold(target) ? room_control_revision : 0;
 }
@@ -367,7 +290,7 @@ static bool external_select(panel_room_snapshot_t *source, const char *topic, bo
         if (target) target_pending = false;
         powerful_edit = 0;
         ++room_control_revision;
-        room_rise = 0;
+        fell_to_target = 0;
         strcpy(source->selected, topic);
         memset(&source->temperature, 0, sizeof(source->temperature));
         for (size_t i = 0; i < source->count; ++i)
@@ -455,6 +378,14 @@ static size_t discovery_slot(const panel_room_snapshot_t *source, const char *to
     return meter_shared(topic) || !strcmp(topic, source->selected) ? oldest : SIZE_MAX;
 }
 
+#define CV_WARMUP_MS (30ULL * 60 * 1000)
+
+static bool cv_warming_up(uint64_t now_ms)
+{
+    return now_ms < model.cv_warmup_until ||
+        (model.pending_warmup_utc && now_ms < model.pending_warmup_since + CV_WARMUP_MS);
+}
+
 static bool external_receive_locked(panel_room_snapshot_t *source, const char *topic,
                                     const void *payload, size_t length, uint64_t now, bool target, bool replay)
 {
@@ -484,16 +415,11 @@ static bool external_receive_locked(panel_room_snapshot_t *source, const char *t
             (valid && source->temperature.value != value)))
             target_changed(reading, source->temperature.known && !replay);
         if (!target) {
-            bool reset = !valid || !source->temperature.known || value < source->temperature.value;
-            if (reset) ++stable_reset;
-            // Equal reports keep the pending rise. Multiple rises coalesce.
-            if (reset || replay || !curve_auto || curve_sync_pending) room_rise = 0;
-            else if (value > source->temperature.value) {
-                // A rise exactly 0.1 °C below target is still too early to slow down.
-                panel_hm_reading_t goal = *target_model.selected ? target_model.temperature : local_room_target;
-                bool near_target = goal.known && value > (lroundf(goal.value * 10) - 1) / 10.0f;
-                room_rise = near_target ? ++revision : 0;
-            }
+            panel_hm_reading_t goal = *target_model.selected ? target_model.temperature : local_room_target;
+            bool drop = valid && !replay && curve_auto && !curve_sync_pending && !cv_warming_up(now) &&
+                source->temperature.known && goal.known &&
+                source->temperature.value > goal.value && value == goal.value;
+            fell_to_target = drop ? ++revision : 0;
         }
         source->temperature = reading;
         if (target && valid) shared_target_tenths = (int)lroundf(value * 10);
@@ -683,7 +609,7 @@ void panel_target_restore_local(int tenths, bool known)
     panel_hm_reading_t restored = {.known = known, .value = known ? tenths / 10.0f : 0};
     if (!*target_model.selected &&
         (restored.known != local_room_target.known || restored.value != local_room_target.value)) {
-        room_rise = 0;
+        fell_to_target = 0;
         ++room_control_revision;
     }
     powerful_edit = 0;
@@ -698,28 +624,22 @@ void panel_room_control_input(panel_room_control_input_t *input)
     input->temperature = room_model.temperature;
     input->target = *target_model.selected ? target_model.temperature : local_room_target;
     input->configuration_revision = room_control_revision;
-    input->room_rise = room_rise;
+    input->fell_to_target = fell_to_target;
     input->powerful_edit = powerful_edit;
     input->powerful_stop_tenths = powerful_stop;
-    input->cv_step_up_minutes = cv_step_up;
-    input->cv_step_down_minutes = cv_step_down;
-    input->cv_margin_tenths = cv_margin;
+    input->cv_step_up_minutes = cv_up_minutes;
+    input->cv_step_down_minutes = cv_down_minutes;
     input->curve_auto = curve_auto;
     input->curve_sync_pending = curve_sync_pending;
-    input->saved_offset = input->target.known ?
-        panel_curve_lookup(&offsets, (int)lroundf(input->target.value * 10)) : 0;
-    input->flow_min = flow_min;
-    input->heating_reset = heating_reset;
-    input->stable_reset = stable_reset;
     input->powerful_stop_enabled = powerful_stop_enabled;
     pthread_mutex_unlock(&mutex);
 }
 
-void panel_room_clear_rise(uint64_t rise)
+void panel_room_clear_drop(uint64_t drop)
 {
-    if (!rise) return;
+    if (!drop) return;
     pthread_mutex_lock(&mutex);
-    if (room_rise == rise) room_rise = 0;
+    if (fell_to_target == drop) fell_to_target = 0;
     pthread_mutex_unlock(&mutex);
 }
 
@@ -822,8 +742,6 @@ void panel_tank_goal_saved(uint64_t version)
     if (version == tank_goal.value.revision) tank_goal.dirty = false;
     pthread_mutex_unlock(&mutex);
 }
-
-#define CV_WARMUP_MS (30ULL * 60 * 1000)
 
 static void start_cv_warmup(uint64_t now_ms)
 {
@@ -942,7 +860,6 @@ static bool receive_locked(const char *name, const void *payload, size_t length,
     if (model.mqtt_offline && !http) goto done;  // Require a new Online after an explicit Offline.
     unsigned parameter = error ? PANEL_HM_ERROR_PARAMETER :
         counter >= 0 ? PANEL_HM_FIELD_COUNT + (unsigned)counter : (unsigned)field;
-    const bool previous_replay = model.tracking[parameter].replay;
     model.tracking[parameter].revision = ++revision;
     model.tracking[parameter].source = http ? SOURCE_HTTP : SOURCE_MQTT;
     model.tracking[parameter].replay = replay;
@@ -979,21 +896,6 @@ static bool receive_locked(const char *name, const void *payload, size_t length,
             definitions[field].maximum, definitions[field].integer, &value);
         if ((field == PANEL_HM_MODE || field == PANEL_HM_POWER_STATE) &&
             (!known || !reading->known || reading->value != value)) ++model.function_revision;
-        /* Keep resets even when a short transition falls between broker ticks. */
-        if ((field == PANEL_HM_ZONE_REQUEST && (!known || !reading->known || reading->value != value)) ||
-            (field == PANEL_HM_POWER_STATE && (!known || (value == 0 && reading->value != 0))) ||
-            (field == PANEL_HM_MODE && (!known || (value != reading->value && value != 0 && value != 4))) ||
-            ((field == PANEL_HM_VALVE || field == PANEL_HM_DEFROST) && (!known || value == 1))) {
-            ++heating_reset;
-        }
-        if (field == PANEL_HM_COMPRESSOR) {
-            if (!known || value == 0) ++stable_reset;
-            // A compressor can cycle while CV stays enabled. Only an observed
-            // zero followed by a positive frequency dates a new start.
-            if (known && value > 0 && reading->known && reading->value == 0 &&
-                !previous_replay && !replay && !model.cv_was_off)
-                start_cv_warmup(now_ms);
-        }
         if ((field == PANEL_HM_MODE || field == PANEL_HM_VALVE) && known && reading->known && reading->value != value) {
             model.power_epoch_ms = now_ms;
             model.power_epoch_known = true;
@@ -1181,14 +1083,10 @@ void panel_heishamon_snapshot(uint64_t now_ms, panel_hm_snapshot_t *snapshot)
     if (pthread_mutex_lock(&mutex) != 0) return;
     snapshot->mqtt_generation = model.mqtt_generation;
     snapshot->function_revision = model.function_revision;
-    snapshot->cv_warming_up = now_ms < model.cv_warmup_until ||
-        (model.pending_warmup_utc && now_ms < model.pending_warmup_since + CV_WARMUP_MS);
+    snapshot->cv_warming_up = cv_warming_up(now_ms);
     snapshot->mqtt_status = model.mqtt_unavailable ? PANEL_HM_UNAVAILABLE :
         model.mqtt_offline ? PANEL_HM_OFFLINE : !model.mqtt_received ? PANEL_HM_WAITING :
         fresh(now_ms, model.mqtt_ms) ? PANEL_HM_LIVE : PANEL_HM_STALE;
-    snapshot->compressor_live = !model.tracking[PANEL_HM_COMPRESSOR].replay &&
-        model.tracking[PANEL_HM_COMPRESSOR].source == SOURCE_MQTT &&
-        fresh(now_ms, model.fields[PANEL_HM_COMPRESSOR].updated_ms);
     snapshot->http_status = model.http_failed ? PANEL_HM_UNAVAILABLE :
         !model.http_received ? PANEL_HM_WAITING : fresh(now_ms, model.http_ms) ? PANEL_HM_LIVE : PANEL_HM_STALE;
     // Derive model availability from readings that survived transport invalidation.
@@ -1255,7 +1153,7 @@ void panel_heishamon_transport_lost(void)
 {
     if (pthread_mutex_lock(&mutex) != 0) return;
     powerful_edit = 0;
-    room_rise = 0;
+    fell_to_target = 0;
     tank_goal.published_this_session = false;
     /* Keep the unsent room preference across failed reconnect attempts.
      * Changing the selected topic still cancels it. */
