@@ -40,6 +40,15 @@ static uint64_t last_owner_ms, next_announce_ms, attempt_deadline, retry_at;
 static uint64_t pending_deadline, pending_session, pending_powerful_edit;
 static bool pending_powerful_stop;
 static unsigned jitter_ms;
+static bool solo_only;
+static uint64_t solo_after;
+
+#ifdef PANEL_DESKTOP
+void panel_master_require_solo(void)
+{
+    solo_only = true;
+}
+#endif
 
 static void authority(bool allowed)
 {
@@ -105,6 +114,7 @@ void panel_presence_reset(void)
     pthread_mutex_lock(&mutex);
     memset(peers, 0, sizeof(peers));
     next_presence_ms = 0;
+    solo_after = 0;
     state.online_count = 0;
     pthread_mutex_unlock(&mutex);
 }
@@ -129,10 +139,23 @@ static bool valid_id(const char *id)
     return true;
 }
 
+// Called under mutex. Revoke command authority immediately, but leave socket
+// teardown to the service worker outside the MQTT receive callback.
+static void observe_other_panel(uint64_t now)
+{
+    if (!solo_only || !solo_after) return;
+    solo_after = now + PRESENCE_TIMEOUT_MS;
+    if (state.master) {
+        lease_revoked = true;
+        authority(false);
+    }
+}
+
 static void record_peer(const char *id)
 {
     if (!valid_id(id) || !memcmp(state.self, id, 32)) return;
     uint64_t now = panel_now_ms();
+    observe_other_panel(now);
     unsigned slot = MAX_PEERS;
     for (unsigned i = 0; i < MAX_PEERS; ++i) {
         if (peers[i].expires <= now) slot = i;
@@ -162,6 +185,7 @@ void panel_master_receive(const char *topic, const void *payload, size_t length,
     if (valid && is_online) {
         memcpy(state.owner, id, 32); state.owner[32] = 0;
         last_owner_ms = panel_now_ms();
+        if (!retained && memcmp(state.self, id, 32)) observe_other_panel(last_owner_ms);
         /* Observation never grants authority. A broker-acknowledged ownership
          * connection is the only way to become master. */
     } else if (valid && is_offline && !retained) {
@@ -292,11 +316,24 @@ void panel_master_tick(const char *host, int port)
 {
     if (!initialized) return;
     uint64_t now = panel_now_ms();
-    if (!lease_started) {
+    if (!lease_started || solo_only) {
         pthread_mutex_lock(&mutex);
-        bool due = first_claim || (now >= last_owner_ms && now - last_owner_ms >= FAILOVER_MS + jitter_ms);
+        bool due;
+        if (solo_only) {
+            // Start discovery when MQTT is usable, even after a slow reconnect.
+            if (!solo_after) solo_after = now + PRESENCE_TIMEOUT_MS;
+            due = now >= solo_after;
+        } else {
+            due = first_claim || (now >= last_owner_ms && now - last_owner_ms >= FAILOVER_MS + jitter_ms);
+        }
         pthread_mutex_unlock(&mutex);
-        if (!due || now < retry_at) return;
+        if (!due) {
+            if (lease_started) panel_master_stop();
+            return;
+        }
+    }
+    if (!lease_started) {
+        if (now < retry_at) return;
         lease_started = panel_mqtt_lease_start(host, port, fixed_id, master_topic, online, offline);
         attempt_deadline = now + 5000;
         next_announce_ms = now + HEARTBEAT_MS;
@@ -311,7 +348,7 @@ void panel_master_tick(const char *host, int port)
     }
     if (!panel_mqtt_lease_ready()) return;
     pthread_mutex_lock(&mutex);
-    if (lease_revoked) {
+    if (lease_revoked || (solo_only && now < solo_after)) {
         pthread_mutex_unlock(&mutex);
         panel_master_stop();
         return;

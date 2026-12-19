@@ -42,5 +42,13 @@ bool panel_settings_powerful_start_on_save(const char *value);
 bool panel_settings_powerful_stop_on_load(char *value, size_t capacity);
 bool panel_settings_powerful_stop_on_save(const char *value);
 
+bool panel_settings_schedule_load(char *value, size_t capacity);
+bool panel_settings_schedule_save(const char *value);
+bool panel_settings_schedule_slot_load(char *value, size_t capacity);
+bool panel_settings_schedule_slot_save(const char *value);
+bool panel_settings_tank_schedule_load(char *value, size_t capacity);
+bool panel_settings_tank_schedule_save(const char *value);
+bool panel_settings_tank_slot_load(char *value, size_t capacity);
+bool panel_settings_tank_slot_save(const char *value);
 bool panel_settings_curve_auto_load(char *value, size_t capacity);
 bool panel_settings_curve_auto_save(const char *value);

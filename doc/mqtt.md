@@ -41,15 +41,18 @@ Point HeishaMon and all other clients at the new broker too.
 
 ## Multiple panels
 
-The newest panel to join becomes **CV master**. Look for orange details
+By default, the newest panel to join becomes **CV master**. Look for orange details
 and settings icons. Only the master can switch space heating and apply
 automatic curve corrections. Followers have white icons and can still
 change shared settings.
 
+- A desktop started with [`--no-master`](desktop.md#leave-control-to-other-panels)
+  can take control only when it is the sole panel. It yields to any other
+  panel and waits seven seconds after the last live announcement.
 - The number on **Settings** counts online panels including yours, up to 16.
   It appears from two panels onwards. A disconnected panel drops out after
   about seven seconds.
-- If the master disappears and the broker stays online, a follower takes
+- If the master disappears and the broker stays online, a regular follower takes
   over after about 12–15 seconds. A routine reconnect leaves a healthy
   master in control.
 - To monitor ownership, subscribe to `heisha_panel/<prefix>/cv_master`.
@@ -91,6 +94,7 @@ Change [step intervals from the desktop app](desktop.md#automatic-step-intervals
 | `room_sensor` | Room temperature topic or `None` |
 | `target_topic` | External room target topic or `None` |
 | `room_target` | Panel room target in °C, e.g. `20.5` |
+| `schedule` | [Weekly room schedule](controls.md#weekly-room-schedule), sent as a single retained message |
 | `cv_up_minutes` | Minimum wait before an automatic +1 K step, 1–1440 whole minutes, default `30`. |
 | `cv_down_minutes` | Minimum wait before an automatic −1 K step, 1–1440 whole minutes, default `15`. |
 | `powerful_start_on` | Automatic Powerful start, 1 for On or 0 for Off |
@@ -99,12 +103,43 @@ Change [step intervals from the desktop app](desktop.md#automatic-step-intervals
 | `powerful_delta` | Powerful start threshold in °C, e.g. `1.0` |
 | `powerful_stop` | Powerful stop threshold in °C, e.g. `0.5` |
 | `tank_target` | Tank goal in whole °C |
+| `tank_schedule` | [Weekly tank schedule](controls.md#weekly-tank-schedule), sent as a separate retained message |
 | `prevent_tank_heating` | `1` for On or `0` for Off |
 
 Changing a setting on any panel updates the others. At startup a valid
 retained value takes precedence. If it is missing, empty or invalid, the
 panel uses its local copy. After two seconds the master fills gaps on the
 broker. Use `None` to clear a selection or the HTTP address.
+
+The schedule starts with `0` (off) or `1` (on). Seven groups follow, Monday
+through Sunday, each starting with `|`. Each entry has eleven characters `HHMMtttgPQH`.
+The first four digits give the time and the next three give the target in
+tenths of a degree Celsius. Use `000` to leave the target alone. The eighth character is `-` for an independent
+entry or a shared letter (`A`–`Z`, `a`, `b`) for linked entries. Each letter
+must appear on at least two days with the same time, target and options.
+For example, `1|0700195A000|0700195A000|||||` links Monday and Tuesday at 07:00
+and 19.5 °C. Letters are local to each schedule.
+
+Each of the final three digits is zero for an unchecked setting.
+For CV, `P` uses 1 for Off and 2–4 for 30, 60 or 90 minutes of Powerful.
+`Q` uses 1 for Off and 2–4 for Quiet levels 1–3. Only one of `P` and `Q`
+may exceed 1. `H` uses 1 for Comfort and 2 for Efficiency.
+For TANK, keep `P` and `Q` at zero. Use `H` = 2 to request Force DHW or
+0 to leave it unchanged. No other value is valid.
+Each entry must set at least one value. For example, `1|0700000-002||||||`
+on `tank_schedule` requests Force DHW every Monday at 07:00 without
+changing the target.
+
+Use up to eight unique times
+per day in ascending order, on five-minute boundaries, with targets from
+5 to 35 °C. For example, `1|0700195-0002230180-000||||||` sets Monday to 19.5 °C
+at 07:00 and 18 °C at 22:30. The default is `0|||||||`.
+
+The tank uses the same format and default. Use whole degrees from 40 to
+75 °C, still encoded in tenths. For example, `1|0700550-000||||||` sets the
+tank target to 55 °C on Mondays at 07:00. Leave `schedule_slot` and
+`tank_slot` to the master. They record the last applied change for each
+schedule so a master switch preserves manual adjustments.
 
 Wi-Fi credentials, broker choice and address, and each meter's **Share**
 permission stay local. The [warm-up timer](curve.md#timing-and-warm-up)

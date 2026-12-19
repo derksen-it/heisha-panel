@@ -1,6 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "panel_psram.h"
 #include "panel_settings.h"
+#include "panel_schedule.h"
 #include "panel_control.h"
 #include "panel_settings_platform.h"
 #include "panel_time.h"
@@ -101,7 +102,7 @@ bool panel_settings_normalize_host(const char *input, char *output, size_t capac
 /* The broker connection itself must always remain a local preference. */
 enum preference { HOST, SENSOR, TARGET_TOPIC, ROOM_TARGET, POWERFUL, POWERFUL_STOP,
                   POWERFUL_START_ON, POWERFUL_STOP_ON, CURVE_AUTO,
-                  CV_STEP_UP, CV_STEP_DOWN, PREF_COUNT };
+                  CV_STEP_UP, CV_STEP_DOWN, SCHEDULE, SCHEDULE_SLOT, TANK_SCHEDULE, TANK_SLOT, PREF_COUNT };
 
 static bool threshold_valid(enum preference key, int tenths)
 {
@@ -123,20 +124,30 @@ static int load_threshold(enum preference key, bool (*load)(char *, size_t), int
 
 static const char *const keys[PREF_COUNT] = {
     "heishamon", "room_sensor", "target_topic", "room_target", "powerful_delta", "powerful_stop",
-    "powerful_start_on", "powerful_stop_on", "curve_auto", "cv_up_minutes", "cv_down_minutes"
+    "powerful_start_on", "powerful_stop_on", "curve_auto", "cv_up_minutes", "cv_down_minutes",
+    "schedule", "schedule_slot", "tank_schedule", "tank_slot"
 };
 static pthread_mutex_t sync_mutex = PTHREAD_MUTEX_INITIALIZER;
 static char sync_root[PANEL_HEISHAMON_PREFIX_MAX + 20];
 static uint64_t seed_after, retry_after;
 static bool waiting_for_replay;
+static PANEL_EXTERNAL_BSS panel_schedule_t schedules[PANEL_PLAN_COUNT];
+static int checked_minute[PANEL_PLAN_COUNT];
+static const enum preference plan_key[PANEL_PLAN_COUNT] = {SCHEDULE, TANK_SCHEDULE};
+static const enum preference slot_key[PANEL_PLAN_COUNT] = {SCHEDULE_SLOT, TANK_SLOT};
+static bool scheduled_target_pending;
 static PANEL_EXTERNAL_BSS struct preference_state {
-    char value[PANEL_ROOM_TOPIC_MAX + 1]; /* Normalized storage format, integer tenths for temperatures. */
+    char value[PANEL_SCHEDULE_SIZE]; /* Normalized storage format, integer tenths for temperatures. */
     bool received, pending, dirty;
 } prefs[PREF_COUNT];
 
 static bool store_preference(enum preference key, const char *value)
 {
     switch (key) {
+    case TANK_SCHEDULE: return panel_settings_tank_schedule_save(value);
+    case TANK_SLOT: return panel_settings_tank_slot_save(value);
+    case SCHEDULE: return panel_settings_schedule_save(value);
+    case SCHEDULE_SLOT: return panel_settings_schedule_slot_save(value);
     case HOST: return panel_settings_storage_save(value);
     case SENSOR: return panel_settings_room_save(value);
     case TARGET_TOPIC: return panel_settings_listen_save(value);
@@ -177,10 +188,21 @@ static void apply_preference(enum preference key, const char *value, bool local,
                  "Saved; waiting to load settings" : "Saved; automatic reading disabled");
         pthread_mutex_unlock(&mutex);
         break;
+    case SCHEDULE:
+    case TANK_SCHEDULE: {
+        panel_schedule_kind_t kind = key == TANK_SCHEDULE ? PANEL_PLAN_TANK : PANEL_PLAN_CV;
+        panel_schedule_decode(kind, value, &schedules[kind]);
+        checked_minute[kind] = 0;
+        panel_control_schedule(kind, 0);
+        break;
+    }
+    case TANK_SLOT:
+    case SCHEDULE_SLOT: break;
     case SENSOR: panel_room_select(value); break;
     case TARGET_TOPIC: panel_target_select(value); break;
     case ROOM_TARGET:
-        if (local) panel_target_local(atoi(value));
+        scheduled_target_pending = false;
+        if (local) panel_target_apply(atoi(value), !replay);
         else panel_target_receive_local(atoi(value), replay);
         break;
     case CV_STEP_UP:
@@ -267,11 +289,111 @@ bool panel_settings_save_powerful_enabled(bool stop, bool enabled)
     return save_preference(stop ? POWERFUL_STOP_ON : POWERFUL_START_ON, enabled ? "1" : "0");
 }
 
+void panel_settings_schedule(panel_schedule_kind_t kind, panel_schedule_t *week)
+{
+    if ((unsigned)kind >= PANEL_PLAN_COUNT) return;
+    pthread_mutex_lock(&sync_mutex);
+    *week = schedules[kind];
+    pthread_mutex_unlock(&sync_mutex);
+}
+
+bool panel_settings_save_schedule(panel_schedule_kind_t kind, const panel_schedule_t *week)
+{
+    char text[PANEL_SCHEDULE_SIZE];
+    return panel_schedule_encode(kind, week, text) && save_preference(plan_key[kind], text);
+}
+
+static bool valid_cursor(panel_schedule_kind_t kind, const char *text)
+{
+    if (!strcmp(text, "0")) return true;
+    size_t n = strlen(text);
+    if (n < 10 || n > 12 || strspn(text, "0123456789") != n) return false;
+    int target = atoi(text + n - 3);
+    return !target || panel_schedule_target_valid(kind, target);
+}
+
+// A mode-only slot must not hide a missed temperature during downtime.
+// Search at most one week and never undo a manual edit after the last occurrence.
+static int missed_target(const panel_schedule_t *week, int start, long long previous)
+{
+    panel_schedule_event_t event;
+    int before = start - 1;
+    while (before > previous && panel_schedule_find(week, before, false, &event)) {
+        int minute = before + event.delta;
+        if (minute <= previous || minute <= start - 7 * 1440) break;
+        if (event.slot.tenths) return event.slot.tenths;
+        before = minute - 1;
+    }
+    return 0;
+}
+
+// Called under sync_mutex after retained replay. The last occurrence follows the
+// master so a manual temperature survives both a reconnect and a takeover.
+static void schedule_tick(panel_schedule_kind_t kind, int now)
+{
+    const panel_schedule_t *schedule = &schedules[kind];
+    struct preference_state *cursor = &prefs[slot_key[kind]];
+    if (prefs[plan_key[kind]].pending || (kind == PANEL_PLAN_CV && prefs[ROOM_TARGET].pending)) return;
+    panel_schedule_event_t event;
+    if (!schedule->enabled) now = 0;
+    if (schedule->enabled && (!now || now == checked_minute[kind])) return;
+    int last = checked_minute[kind];
+    checked_minute[kind] = now;
+    char stamp[24] = "0";
+    if (schedule->enabled && panel_schedule_find(schedule, now, false, &event)) {
+        int start = now + event.delta;
+        snprintf(stamp, sizeof(stamp), "%d%03u", start, (unsigned)event.slot.tenths);
+        if (!strcmp(cursor->value, stamp)) return;
+        // The second occurrence of the autumn hour must not replay earlier slots.
+        long long previous = strtoll(cursor->value, NULL, 10) / 1000;
+        if (previous > now && previous <= now + 60) return;
+        bool live = last && start == now;
+        int target = event.slot.tenths;
+        if (!target && previous && start > previous + 5)
+            target = missed_target(schedule, start, previous);
+        uint16_t options = live ? event.slot.options : 0;
+        if (kind == PANEL_PLAN_TANK) {
+            if (target && !panel_tank_goal_schedule(target / 10)) {
+                checked_minute[kind] = last;
+                return;
+            }
+        } else if (target) {
+            char value[8];
+            snprintf(value, sizeof(value), "%d", target);
+            // Explicit mode choices take precedence over the automatic 90-minute start.
+            bool automatic = live && event.slot.tenths && !panel_option(options, PLAN_BOOST) &&
+                             panel_option(options, PLAN_QUIET) <= PLAN_OFF;
+            apply_preference(ROOM_TARGET, value, true, !automatic);
+            scheduled_target_pending = true;
+            prefs[ROOM_TARGET].dirty = true;
+        }
+        if (options) panel_control_schedule(kind, options);
+    }
+    if (strcmp(cursor->value, stamp)) {
+        apply_preference(slot_key[kind], stamp, true, false);
+        cursor->dirty = true;
+    }
+}
+
+// Do not let unsent automatic writes block retained replay or follow a lost lease.
+// Manual edits and edits to the week itself must still be sent by followers.
+static void discard_pending_schedule_writes(void)
+{
+    prefs[SCHEDULE_SLOT].pending = false;
+    if (prefs[TANK_SLOT].pending) panel_tank_goal_cancel_schedule();
+    prefs[TANK_SLOT].pending = false;
+    if (scheduled_target_pending) prefs[ROOM_TARGET].pending = false;
+    scheduled_target_pending = false;
+}
+
 void panel_settings_sync_begin(void)
 {
     pthread_mutex_lock(&sync_mutex);
+    discard_pending_schedule_writes();
+    for (int i = 0; i < PANEL_PLAN_COUNT; ++i) panel_control_schedule(i, 0);
     seed_after = retry_after = 0;
     waiting_for_replay = true;
+    memset(checked_minute, 0, sizeof(checked_minute));
     panel_curve_wait_for_sync(true);
     for (unsigned i = 0; i < PREF_COUNT; ++i) prefs[i].received = false;
     pthread_mutex_unlock(&sync_mutex);
@@ -280,6 +402,11 @@ void panel_settings_sync_begin(void)
 /* Wire temperatures are decimal Celsius with at most one fractional digit. */
 static bool normalize_preference(enum preference key, const char *text, char *out)
 {
+    if (key == SCHEDULE_SLOT || key == TANK_SLOT) {
+        if (!valid_cursor(key == TANK_SLOT ? PANEL_PLAN_TANK : PANEL_PLAN_CV, text)) return false;
+        strcpy(out, text);
+        return true;
+    }
     if (key == CV_STEP_UP || key == CV_STEP_DOWN) {
         if (!panel_settings_cv_step_valid(text)) return false;
         strcpy(out, text);
@@ -312,20 +439,24 @@ static bool normalize_preference(enum preference key, const char *text, char *ou
 
 void panel_settings_sync_receive(const char *topic, const void *payload, size_t length, bool replay)
 {
-    if (!topic || !payload || !length || length > PANEL_ROOM_TOPIC_MAX || memchr(payload, 0, length)) return;
+    if (!topic || !payload || !length || length >= PANEL_SCHEDULE_SIZE || memchr(payload, 0, length)) return;
     size_t root = strlen(sync_root);
     if (!root || strncmp(topic, sync_root, root)) return;
     for (unsigned i = 0; i < PREF_COUNT; ++i) {
         if (strcmp(topic + root, keys[i])) continue;
-        char text[PANEL_ROOM_TOPIC_MAX + 1], normalized[PANEL_ROOM_TOPIC_MAX + 1];
+        bool plan = i == SCHEDULE || i == TANK_SCHEDULE;
+        if (!plan && length > PANEL_ROOM_TOPIC_MAX) return;
+        char text[PANEL_SCHEDULE_SIZE], normalized[PANEL_ROOM_TOPIC_MAX + 1];
         memcpy(text, payload, length);
         text[length] = 0;
-        if (!normalize_preference(i, text, normalized)) return;
+        if (plan) {
+            if (!panel_schedule_decode(i == TANK_SCHEDULE ? PANEL_PLAN_TANK : PANEL_PLAN_CV, text, NULL)) return;
+        } else if (!normalize_preference(i, text, normalized)) return;
         pthread_mutex_lock(&sync_mutex);
         /* A delayed live echo can arrive between a second edit and its
          * publication. Only a successful send may clear a pending edit. */
         if (!prefs[i].pending && (!replay || !prefs[i].received))
-            apply_preference(i, normalized, false, replay);
+            apply_preference(i, plan ? text : normalized, false, replay);
         pthread_mutex_unlock(&sync_mutex);
         return;
     }
@@ -344,19 +475,42 @@ void panel_settings_sync_tick(bool master, bool (*publish)(const char *, const c
         waiting_for_replay = false;
         panel_curve_wait_for_sync(false);
     }
-    if (now < retry_after) return;
     pthread_mutex_lock(&sync_mutex);
+    if (!master) {
+        if (checked_minute[PANEL_PLAN_CV] || checked_minute[PANEL_PLAN_TANK])
+            for (int i = 0; i < PANEL_PLAN_COUNT; ++i) panel_control_schedule(i, 0);
+        memset(checked_minute, 0, sizeof(checked_minute));
+        discard_pending_schedule_writes();
+    }
+    if (now < retry_after) {
+        pthread_mutex_unlock(&sync_mutex);
+        return;
+    }
+    if (master && !waiting_for_replay) {
+        int minute = schedules[PANEL_PLAN_CV].enabled || schedules[PANEL_PLAN_TANK].enabled ? panel_schedule_now() : 0;
+        schedule_tick(PANEL_PLAN_CV, minute);
+        schedule_tick(PANEL_PLAN_TANK, minute);
+    }
     for (unsigned i = 0; i < PREF_COUNT; ++i) {
         struct preference_state *pref = &prefs[i];
         if (!pref->pending && (!master || now < seed_after || pref->received)) continue;
         if (i == ROOM_TARGET && !*pref->value) continue;
-        char topic[sizeof(sync_root) + 32], value[sizeof(pref->value)], payload[sizeof(value)];
+        if (i == SCHEDULE_SLOT || i == TANK_SLOT) {
+            if (!master || (!strcmp(pref->value, "0") && !pref->pending)) continue;
+            // Publish the occurrence only after tank_target has reached the broker.
+            int goal;
+            uint64_t revision;
+            if (i == TANK_SLOT && panel_tank_goal_publication(&goal, &revision)) continue;
+        }
+        char topic[sizeof(sync_root) + 32], value[sizeof(pref->value)], decimal[16];
+        const char *payload = *pref->value ? value : "None";
         snprintf(topic, sizeof(topic), "%s%s", sync_root, keys[i]);
         strcpy(value, pref->value);
         if (i == POWERFUL || i == POWERFUL_STOP || i == ROOM_TARGET) {
             int tenths = atoi(value);
-            snprintf(payload, sizeof(payload), "%d.%d", tenths / 10, tenths % 10);
-        } else strcpy(payload, *value ? value : "None");
+            snprintf(decimal, sizeof(decimal), "%d.%d", tenths / 10, tenths % 10);
+            payload = decimal;
+        }
         pthread_mutex_unlock(&sync_mutex);
         bool sent = publish(topic, payload);
         pthread_mutex_lock(&sync_mutex);
@@ -364,6 +518,7 @@ void panel_settings_sync_tick(bool master, bool (*publish)(const char *, const c
         if (!strcmp(pref->value, value)) {
             pref->received = true;
             pref->pending = false;
+            if (i == ROOM_TARGET) scheduled_target_pending = false;
         }
     }
     pthread_mutex_unlock(&sync_mutex);
@@ -547,6 +702,20 @@ void panel_settings_init(void)
     panel_heishamon_prefix(prefix, sizeof(prefix));
     snprintf(sync_root, sizeof(sync_root), "heisha_panel/%s/", prefix);
     memset(prefs, 0, sizeof(prefs));
+    memset(checked_minute, 0, sizeof(checked_minute));
+    scheduled_target_pending = false;
+    for (panel_schedule_kind_t kind = PANEL_PLAN_CV; kind < PANEL_PLAN_COUNT; ++kind) {
+        char *plan = prefs[plan_key[kind]].value, *cursor = prefs[slot_key[kind]].value;
+        bool tank = kind == PANEL_PLAN_TANK;
+        bool loaded_plan = tank ? panel_settings_tank_schedule_load(plan, PANEL_SCHEDULE_SIZE)
+                                : panel_settings_schedule_load(plan, PANEL_SCHEDULE_SIZE);
+        if (!loaded_plan || !panel_schedule_decode(kind, plan, &schedules[kind])) {
+            schedules[kind] = (panel_schedule_t){0};
+            strcpy(plan, PANEL_SCHEDULE_EMPTY);
+        }
+        bool loaded_slot = tank ? panel_settings_tank_slot_load(cursor, 16) : panel_settings_schedule_slot_load(cursor, 16);
+        if (!loaded_slot || !valid_cursor(kind, cursor)) strcpy(cursor, "0");
+    }
     strcpy(prefs[HOST].value, state.host);
     if (room_valid) strcpy(prefs[SENSOR].value, topic);
     strcpy(prefs[TARGET_TOPIC].value, listen);
@@ -913,7 +1082,7 @@ static bool save_received_preferences(void)
         else ok = false;
     }
     for (unsigned i = 0; i < PREF_COUNT; ++i) {
-        char value[PANEL_ROOM_TOPIC_MAX + 16];
+        char value[PANEL_SCHEDULE_SIZE];
         pthread_mutex_lock(&sync_mutex);
         bool dirty = prefs[i].dirty;
         int tenths = 0;

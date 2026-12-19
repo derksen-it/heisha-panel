@@ -67,7 +67,9 @@ static int stops;
 int heisha_test_clock(clockid_t clock, struct timespec *time) {
     (void)clock; time->tv_sec = clock_ms / 1000; time->tv_nsec = clock_ms % 1000 * 1000000; return 0;
 }
-static char received[128];
+#include "panel_schedule.h"
+static char received[PANEL_SCHEDULE_SIZE];
+static char schedule_topic[] = "heisha_panel/pump/tank_schedule";
 esp_mqtt_client_handle_t esp_mqtt_client_init(const esp_mqtt_client_config_t *config) {
     assert(!strcmp(config->broker.address.hostname, "broker.local") && config->broker.address.port == 1883);
     assert(config->network.disable_auto_reconnect && config->network.timeout_ms <= 4000);
@@ -96,7 +98,7 @@ int esp_mqtt_client_publish(void *client, const char *topic, const char *payload
     (void)client; (void)payload; assert(length > 0);
     bool coordination = strstr(topic, "cv_master") != NULL;
     assert(qos == 0 || (coordination && qos == 1));
-    assert(retain == (strstr(topic, "target_temperature") != NULL || coordination));
+    assert(retain == (strstr(topic, "target_temperature") != NULL || !strcmp(topic, schedule_topic) || coordination));
     int mid = ++publications;
     if (reuse_mid) --mid;
     if (coordination && qos == 1 && early_puback) {
@@ -108,7 +110,7 @@ int esp_mqtt_client_publish(void *client, const char *topic, const char *payload
 int esp_mqtt_client_stop(void *client) { (void)client; ++stops; return 0; }
 int esp_mqtt_client_destroy(void *client) { (void)client; ++destroyed; return 0; }
 static void receive(const char *topic, const void *value, int length, int qos, int retain) {
-    assert(!strcmp(topic, "pump/main/Main_Outlet_Temp"));
+    assert(!strcmp(topic, "pump/main/Main_Outlet_Temp") || !strcmp(topic, schedule_topic));
     if (value) assert(qos == 1 && retain == 1);
     ++deliveries;
     if (!value) { assert(length == 0); ++invalid; }
@@ -136,6 +138,21 @@ int main(void) {
     data = (esp_mqtt_event_t){.topic = "pump/main/Main_Outlet_Temp", .data = "too long",
         .topic_len = (int)strlen("pump/main/Main_Outlet_Temp"), .data_len = 8, .total_data_len = 100000};
     event(MQTT_EVENT_DATA, &data); assert(deliveries == 2 && invalid == 1);
+    // A full week exceeds the old 512-byte transmit buffer.
+    char week[PANEL_SCHEDULE_SIZE] = "1";
+    for (int day = 0; day < 7; ++day) {
+        strcat(week, "|");
+        for (int hour = 0; hour < PANEL_SCHEDULE_LIMIT; ++hour)
+            snprintf(week + strlen(week), sizeof(week) - strlen(week), "%02d00520-002", hour);
+    }
+    assert(strlen(week) == sizeof(week) - 1);
+    assert(panel_mqtt_client_publish(schedule_topic, week, true));
+    data = (esp_mqtt_event_t){.topic = schedule_topic, .topic_len = sizeof(schedule_topic) - 1,
+        .data = week, .data_len = 512, .total_data_len = sizeof(week) - 1, .qos = 1, .retain = 1};
+    event(MQTT_EVENT_DATA, &data); assert(deliveries == 2);
+    data.topic = NULL; data.topic_len = 0; data.data = week + 512; data.current_data_offset = 512;
+    data.data_len = data.total_data_len - 512; data.retain = 0;
+    event(MQTT_EVENT_DATA, &data); assert(deliveries == 3 && !strcmp(received, week));
     event(MQTT_EVENT_DISCONNECTED, &data);
     assert(disconnected == 1 && !panel_mqtt_client_ready() && !panel_mqtt_client_poll());
     assert(!panel_mqtt_client_publish("pump/commands/SetQuietMode", "2", false));

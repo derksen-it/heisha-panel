@@ -8,6 +8,7 @@
 #include "panel_gui.h"
 #include "panel_heishamon.h"
 #include "panel_mqtt_desktop.h"
+#include "panel_master.h"
 #include "panel_settings.h"
 
 static volatile sig_atomic_t stop_requested;
@@ -31,6 +32,7 @@ int main(int argc, char **argv)
     for(int i = 1; i < argc; ++i) {
         if(strcmp(argv[i], "--p4") == 0) size = 720;
         else if(strcmp(argv[i], "--s3") == 0) size = 480;
+        else if (!strcmp(argv[i], "--no-master")) panel_master_require_solo();
         else if (!strcmp(argv[i], "--offset-up-minutes") || !strcmp(argv[i], "--offset-down-minutes")) {
             const char *option = argv[i];
             const char **step = !strcmp(option, "--offset-up-minutes") ? &step_up : &step_down;
@@ -67,7 +69,7 @@ int main(int argc, char **argv)
             duration_ms = 100;
         }
         else {
-            fprintf(stderr, "Usage: %s [--p4|--s3] [--offset K] [--offset-up-minutes N] [--offset-down-minutes N] [--smoke-test] [--screenshot output.bmp] [--prefix topic] [--stale-seconds seconds]\n", argv[0]);
+            fprintf(stderr, "Usage: %s [--p4|--s3] [--no-master] [--offset K] [--offset-up-minutes N] [--offset-down-minutes N] [--smoke-test] [--screenshot output.bmp] [--prefix topic] [--stale-seconds seconds]\n", argv[0]);
             return EXIT_FAILURE;
         }
     }

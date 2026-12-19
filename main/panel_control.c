@@ -1,5 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 #include "panel_control.h"
+#include <stdatomic.h>
 #ifdef ESP_PLATFORM
 #include "panel_wifi.h"
 #endif
@@ -27,7 +28,7 @@ static struct {
     bool available;
     panel_cv_action_t action;
     int value, source_mode;
-    bool owned, function_command, tank_function, cycle_sent;
+    bool owned, function_command, tank_function, cycle_sent, scheduled;
     bool startup_offset, braking, return_before_start;
     uint64_t curve_configuration, source_revision, fell_to_target;
     cycle_action_t cycle_action;
@@ -75,6 +76,44 @@ static void discard_powerful_edit(void)
     powerful.seen = input.powerful_edit;
     powerful.deadline = 0;
     powerful.stop_attempted_mode = 0;
+}
+
+// A timed edit uses the same pump commands and confirmations as the detail page.
+// Do not carry outstanding actions across a lease change or broker reconnect.
+static struct timed_plan {
+    atomic_uint options;
+    uint64_t deadline, owner, session;
+} timed[PANEL_PLAN_COUNT];
+
+void panel_control_schedule(panel_schedule_kind_t kind, uint16_t options)
+{
+    if (!panel_options_valid(kind, options)) return;
+    struct timed_plan *plan = &timed[kind];
+    // MQTT callbacks can invalidate a pending plan without taking the control lock.
+    if (!options) {
+        atomic_store(&plan->options, 0);
+        return;
+    }
+    pthread_mutex_lock(&mutex);
+    panel_master_snapshot_t master;
+    panel_master_snapshot(&master);
+    panel_hm_snapshot_t view;
+    panel_heishamon_snapshot(panel_now_ms(), &view);
+    if (master.master && view.mqtt_status == PANEL_HM_LIVE) {
+        if (kind == PANEL_PLAN_CV &&
+            (panel_option(options, PLAN_BOOST) || panel_option(options, PLAN_QUIET) > PLAN_OFF))
+            discard_powerful_edit();
+        plan->deadline = panel_now_ms() + 60000;
+        plan->owner = master.generation;
+        plan->session = view.mqtt_generation;
+        atomic_store(&plan->options, options);
+    } else atomic_store(&plan->options, 0);
+    pthread_mutex_unlock(&mutex);
+}
+
+static void clear_timed_option(panel_schedule_kind_t kind, panel_option_t field)
+{
+    atomic_fetch_and(&timed[kind].options, ~(15u << field));
 }
 
 /* Pump target and persistent UI goal are deliberately independent. */
@@ -146,6 +185,9 @@ static bool cv_command_parameters(panel_cv_action_t action, int value,
     case PANEL_CV_SHIFT:
         *field = PANEL_HM_ZONE_REQUEST; *command = "SetZ1HeatRequestTemperature";
         return value >= -5 && value <= 5;
+    case PANEL_CV_FORCE_DHW:
+        *field = PANEL_HM_FORCE_DHW; *command = "SetForceDHW";
+        return value == 0 || value == 1;
     case PANEL_CV_TANK_TARGET:
         *field = PANEL_HM_TANK_TARGET; *command = "SetDHWTemp";
         return value >= PANEL_TANK_TARGET_MIN && value <= PANEL_TANK_TARGET_MAX;
@@ -161,6 +203,7 @@ static bool cv_supported(panel_cv_action_t action, panel_hm_field_t field,
                          const panel_hm_snapshot_t *view)
 {
     if (view->mqtt_status != PANEL_HM_LIVE || !view->fields[field].known) return false;
+    if (action == PANEL_CV_FORCE_DHW) return panel_force_dhw_allowed(view);
     if (action == PANEL_CV_SHIFT)
         return view->fields[PANEL_HM_ZONE_SENSOR].known && view->fields[PANEL_HM_ZONE_SENSOR].value == 0 &&
                view->fields[PANEL_HM_HEATING_MODE].known && view->fields[PANEL_HM_HEATING_MODE].value == 0;
@@ -240,6 +283,7 @@ static bool queue_request(panel_cv_action_t action, int value, const panel_hm_sn
     request.action = action;
     request.value = value;
     request.owned = owned;
+    request.scheduled = false;
     request.startup_offset = false;
     request.braking = false;
     request.return_before_start = false;
@@ -385,7 +429,16 @@ bool panel_control_request(panel_cv_action_t action, int value)
         action == PANEL_CV_SHIFT ? edit_curve(value, &view) :
         (!function_change.active && !curve_edit.pending && action != PANEL_CV_POWER &&
          queue_request(action, value, &view, false, false));
-    if (allowed && action == PANEL_CV_POWERFUL) discard_powerful_edit();
+    if (allowed && action == PANEL_CV_POWERFUL) {
+        discard_powerful_edit();
+        clear_timed_option(PANEL_PLAN_CV, PLAN_BOOST);
+    }
+    if (allowed && action == PANEL_CV_FORCE_DHW)
+        clear_timed_option(PANEL_PLAN_TANK, PLAN_FORCE);
+    if (allowed && action == PANEL_CV_QUIET)
+        clear_timed_option(PANEL_PLAN_CV, PLAN_QUIET);
+    if (allowed && (action == PANEL_CV_COMFORT || action == PANEL_CV_EFFICIENCY))
+        clear_timed_option(PANEL_PLAN_CV, PLAN_HEATING);
     pthread_mutex_unlock(&mutex);
     return allowed;
 }
@@ -453,6 +506,7 @@ void panel_control_broker_stopped(void)
     panel_presence_reset();
     pthread_mutex_lock(&mutex);
     request.available = false;
+    for (int i = 0; i < PANEL_PLAN_COUNT; ++i) atomic_store(&timed[i].options, 0);
     memset(&cycle, 0, sizeof(cycle));
     memset(&auto_curve, 0, sizeof(auto_curve));
     discard_powerful_edit();
@@ -738,7 +792,8 @@ static void prepare_tank_control(const panel_hm_snapshot_t *view)
     tank_control.mqtt_generation = view->mqtt_generation;
     tank_control.master_generation = master.generation;
     if (!master.master || !tank_ready(view)) return;
-    int target = tank_control.heating ? goal.value : idle_tank_target(view, goal.value);
+    bool forced = fields[PANEL_HM_FORCE_DHW].known && fields[PANEL_HM_FORCE_DHW].value == 1;
+    int target = (tank_control.heating || forced) ? goal.value : idle_tank_target(view, goal.value);
     if (request.phase != CV_IDLE && request.owned && request.action == PANEL_CV_TANK_TARGET &&
         request.value != target && (phase_changed || request.goal_revision == goal.revision ||
         panel_now_ms() - goal_edited_ms >= CURVE_SETTLE_MS)) {
@@ -836,6 +891,66 @@ static void prioritize_cv(const panel_hm_snapshot_t *view)
     request.phase = CV_IDLE;
 }
 
+static bool timed_ready(const panel_hm_snapshot_t *view, panel_cv_action_t action, int value)
+{
+    const panel_hm_reading_t *fields = view->fields;
+    if (view->mqtt_status != PANEL_HM_LIVE || !fields[PANEL_HM_DEFROST].known ||
+        fields[PANEL_HM_DEFROST].value || (view->error_known && strcmp(view->error, "No error"))) return false;
+    if (action == PANEL_CV_FORCE_DHW) return panel_force_dhw_allowed(view);
+    if (value && action == PANEL_CV_POWERFUL) {
+        panel_room_control_input_t room;
+        panel_room_control_input(&room);
+        return !panel_powerful_at_stop(&room) && fields[PANEL_HM_QUIET].known && !fields[PANEL_HM_QUIET].value &&
+               fields[PANEL_HM_POWER_STATE].known && fields[PANEL_HM_POWER_STATE].value == 1 &&
+               fields[PANEL_HM_MODE].known && (fields[PANEL_HM_MODE].value == 0 || fields[PANEL_HM_MODE].value == 4);
+    }
+    if (value && action == PANEL_CV_QUIET)
+        return fields[PANEL_HM_POWERFUL].known && !fields[PANEL_HM_POWERFUL].value;
+    return true;
+}
+
+static void prepare_timed(panel_schedule_kind_t kind, const panel_hm_snapshot_t *view)
+{
+    struct timed_plan *plan = &timed[kind];
+    uint16_t options = atomic_load(&plan->options);
+    if (!options) return;
+    panel_master_snapshot_t master;
+    panel_master_snapshot(&master);
+    if (!master.master || plan->owner != master.generation || plan->session != view->mqtt_generation ||
+        panel_now_ms() >= plan->deadline) {
+        atomic_store(&plan->options, 0);
+        return;
+    }
+    bool tank = kind == PANEL_PLAN_TANK;
+    if (!tank && panel_option(options, PLAN_BOOST) > PLAN_OFF) {
+        panel_room_control_input_t room;
+        panel_room_control_input(&room);
+        if (panel_powerful_at_stop(&room)) clear_timed_option(kind, PLAN_BOOST);
+    }
+    if (function_change.active || request.phase != CV_IDLE || curve_edit.pending) return;
+    // Stop the opposing mode first, then wait for feedback before starting the other.
+    bool quiet_off = panel_option(options, PLAN_QUIET) == PLAN_OFF;
+    const panel_option_t order[] = {quiet_off ? PLAN_QUIET : PLAN_BOOST,
+                                    quiet_off ? PLAN_BOOST : PLAN_QUIET, PLAN_HEATING};
+    for (int i = 0; i < (tank ? 1 : 3); ++i) {
+        panel_option_t field = tank ? PLAN_FORCE : order[i];
+        int choice = panel_option(atomic_load(&plan->options), field);
+        if (!choice) continue;
+        int value = choice - 1;
+        panel_cv_action_t action;
+        if (tank) action = PANEL_CV_FORCE_DHW;
+        else if (field == PLAN_HEATING) action = value ? PANEL_CV_EFFICIENCY : PANEL_CV_COMFORT;
+        else action = field == PLAN_BOOST ? PANEL_CV_POWERFUL : PANEL_CV_QUIET;
+        bool restart = value && (tank || action == PANEL_CV_POWERFUL);
+        if (!timed_ready(view, action, value) || !queue_request(action, value, view, restart, false)) continue;
+        clear_timed_option(kind, field);
+        if (request.phase == CV_QUEUED) {
+            request.scheduled = true;
+            return;
+        }
+    }
+}
+
 void panel_control_broker_tick(void)
 {
     panel_presence_tick();
@@ -886,6 +1001,8 @@ void panel_control_broker_tick(void)
     prepare_powerful(&view);
     prepare_cycle(&view);
     prepare_auto_curve(&view);
+    prepare_timed(PANEL_PLAN_TANK, &view);
+    prepare_timed(PANEL_PLAN_CV, &view);
     prepare_tank_control(&view);
     int goal; uint64_t goal_version;
     if (now >= goal_retry_ms &&
@@ -898,13 +1015,16 @@ void panel_control_broker_tick(void)
     const char *cancel_reason = NULL;
     panel_master_snapshot_t master;
     panel_master_snapshot(&master);
-    if (((request.action == PANEL_CV_HEATING && !request.tank_function) || request.owned) &&
+    if (((request.action == PANEL_CV_HEATING && !request.tank_function) || request.owned || request.scheduled) &&
         (!master.master || master.generation != request.master_generation))
         cancel_reason = "Request cancelled; control unavailable";
     else if (view.mqtt_generation != request.mqtt_generation)
         cancel_reason = "Request cancelled; MQTT session changed";
     else if (view.mqtt_status != PANEL_HM_LIVE)
         cancel_reason = "Request cancelled; MQTT feedback unavailable";
+    else if (request.scheduled && request.phase == CV_QUEUED &&
+             (!panel_master_can_heat() || !timed_ready(&view, request.action, request.value)))
+        cancel_reason = "Scheduled control unavailable";
     else if (!cv_supported(request.action, request.field, &view))
         cancel_reason = "Request cancelled; control settings unavailable or changed";
     if (!cancel_reason && request.cycle_action != CYCLE_NONE && request.phase == CV_QUEUED &&

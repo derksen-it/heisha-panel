@@ -48,6 +48,8 @@ int main(void) {
         bool ok = true;
         if (sscanf(line, "request %d %d", &action, &value) == 2)
             ok = panel_control_request((panel_cv_action_t)action, value);
+        if (sscanf(line, "timer %d", &value) == 1) panel_control_schedule(PANEL_PLAN_CV, value);
+        if (sscanf(line, "tank_timer %d", &value) == 1) panel_control_schedule(PANEL_PLAN_TANK, value);
         if (sscanf(line, "workaround %d", &value) == 1) panel_control_set_tank_control(value != 0);
         if (sscanf(line, "goal %d", &value) == 1) ok = panel_tank_goal_set(value);
         if (sscanf(line, "master %d", &value) == 1) panel_master_test_allowed = value != 0;
@@ -174,6 +176,92 @@ class ControlTest(unittest.TestCase):
                          ("panel_test/commands/" + name, str(value).encode(), 0, False))
         self.wait(lambda state: state["busy"] and "Waiting" in state["message"])
         return message
+
+    def test_timers_cancel_independently_during_defrost(self):
+        for cancel, expected, value, feedback in (
+                ("timer 0", "SetForceDHW", "1", "Force_DHW_State"),
+                ("tank_timer 0", "SetQuietMode", "2", "Quiet_Mode_Level")):
+            self.feedback("Defrosting_State", "1")
+            self.feedback("Force_DHW_State", "0")
+            self.command("timer 48")
+            self.command("tank_timer 2")
+            self.assert_no_commands()
+            self.command(cancel)
+            self.feedback("Defrosting_State", "0")
+            msg = self.messages.get(timeout=3)
+            self.assertEqual((msg.topic, msg.payload), ("panel_test/commands/" + expected, value.encode()))
+            self.feedback(feedback, value)
+            self.wait(lambda state: not state["busy"])
+            self.assert_no_commands()
+
+    def test_both_timers_survive_missing_feedback_until_handover(self):
+        self.feedback("Defrosting_State", "1")
+        self.feedback("Force_DHW_State", "0")
+        self.command("timer 2")
+        self.command("tank_timer 2")
+        self.assert_no_commands()
+        self.feedback("Defrosting_State", "0")
+        for topic, feedback in (("SetForceDHW", "Force_DHW_State"), ("SetHeatingControl", "Heating_Control")):
+            msg = self.messages.get(timeout=3)
+            self.assertEqual((msg.topic, msg.payload), ("panel_test/commands/" + topic, b"1"))
+            self.feedback(feedback, "1")
+        self.wait(lambda state: not state["busy"])
+        self.feedback("Defrosting_State", "1")
+        self.command("timer 1")
+        self.command("master 0")
+        self.assert_no_commands()
+        self.command("master 1")
+        self.feedback("Defrosting_State", "0")
+        self.assert_no_commands()
+
+    def test_force_dhw_without_target_feedback(self):
+        self.feedback("Defrosting_State", "0")
+        self.assertFalse(self.command("request 8 1")["ok"])
+        self.feedback("Force_DHW_State", "0")
+        self.feedback("Operating_Mode_State", "0")
+        self.assertFalse(self.command("request 8 1")["ok"])
+        self.feedback("Operating_Mode_State", "4")
+        self.command("goal 52")
+        self.command("tank_timer 2")
+        msg = self.messages.get(timeout=3)
+        self.assertEqual((msg.topic, msg.payload, msg.retain), ("panel_test/commands/SetForceDHW", b"1", False))
+        self.feedback("Force_DHW_State", "1")
+        self.wait(lambda state: not state["busy"])
+        self.feedback("DHW_Target_Temp", "48")
+        msg = self.messages.get(timeout=3)
+        self.assertEqual((msg.topic, msg.payload), ("panel_test/commands/SetDHWTemp", b"52"))
+        self.feedback("DHW_Target_Temp", "52")
+        self.wait(lambda state: not state["busy"])
+        # A timer cannot stop the forced cycle. Manual cancellation remains available.
+        self.command("tank_timer 1")
+        self.assert_no_commands()
+        self.request(8, 0, "SetForceDHW")
+        self.feedback("Force_DHW_State", "0")
+        self.wait(lambda state: not state["busy"])
+
+    def test_scheduled_powerful_after_quiet_off_and_early_stop(self):
+        self.feedback("Defrosting_State", "0")
+        self.feedback("Quiet_Mode_Level", "2")
+        self.command("restore 210")
+        self.command("room sensors/test_room/temperature")
+        self.room_temperature("19.0")
+        self.wait(lambda state: state["inputs_known"])
+        self.command(f"timer {0x210}")
+        for command, value, topic in [("SetQuietMode", "0", "Quiet_Mode_Level"),
+                                      ("SetPowerfulMode", "1", "Powerful_Mode_Time")]:
+            msg = self.messages.get(timeout=3)
+            self.assertEqual((msg.topic, msg.payload), ("panel_test/commands/" + command, value.encode()))
+            self.feedback(topic, value)
+        self.wait(lambda state: not state["busy"])
+        self.room_temperature("20.5")
+        msg = self.messages.get(timeout=3)
+        self.assertEqual((msg.topic, msg.payload), ("panel_test/commands/SetPowerfulMode", b"0"))
+        self.feedback("Powerful_Mode_Time", "0")
+        self.wait(lambda state: not state["busy"])
+        self.command(f"timer {0x400}")
+        self.assert_no_commands()
+        self.room_temperature("19.0")
+        self.assert_no_commands()
 
     def test_tank_goal_edits_on_follower_and_fresh_master_confirmation(self):
         self.command("master 0")

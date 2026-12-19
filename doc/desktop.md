@@ -42,6 +42,26 @@ Use `--s3` for 480 × 480. Open **Settings** to
 [remembers your settings](mqtt.md#local-storage) between sessions.
 Closing the window also stops the built-in broker if you use it.
 
+## Leave control to other panels
+
+Use `--no-master` to let a running panel keep control when you open the
+desktop app. Other panels can keep running.
+
+```bash
+./build/desktop/heisha_panel_desktop --no-master
+```
+
+The desktop app waits for seven seconds after connecting to MQTT. It can
+become [CV master](mqtt.md#multiple-panels) only if it sees no other panel
+on the same broker and HeishaMon prefix. It gives up control as soon as
+another panel announces itself. If all other panels disappear, the desktop
+can take over again seven seconds after the last live announcement.
+
+Leave at least one panel in normal mode. If two desktops both use
+`--no-master` and see each other, neither takes control. Shared settings
+and manual commands such as `--offset` still work on a follower.
+The option applies only to this launch and works with `--p4` or `--s3`.
+
 ## Automatic step intervals
 
 To change how often [Auto](curve.md) may adjust the heating curve,

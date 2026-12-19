@@ -11,8 +11,10 @@
 #include "panel_heishamon.h"
 #include "panel_time.h"
 #include "panel_settings.h"
+#include "panel_schedule.h"
 #include "panel_control.h"
 #include "panel_room.h"
+#include "panel_tank.h"
 #include "panel_master.h"
 #include <stdio.h>
 #include <inttypes.h>
@@ -25,16 +27,17 @@ static bool compact;
 static lv_obj_t *settings_overlay, *details_overlay, *details_status;
 static lv_obj_t *detail_values[18];
 static void refresh(lv_timer_t *timer);
+static void set_text(lv_obj_t *object, const char *text);
 static const char *zone_sensor_name(const panel_hm_snapshot_t *state);
 static lv_timer_t *refresh_timer;
 typedef struct {
-    lv_obj_t *current, *target, *status, *arc, *subtitle, *reading, *unit;
+    lv_obj_t *current, *target, *status, *arc, *power, *next_change, *tank_buttons[2];
 } thermostat_view_t;
-static thermostat_view_t thermostats[2], expanded_cv;
-static void thermostat(lv_obj_t *parent, int x, int y, bool tank, thermostat_view_t *view);
-static lv_obj_t *tank_target_buttons[2], *expanded_tank_buttons[2], *home_power_buttons[2];
-static lv_obj_t *tank_overlay, *cv_power_button, *tank_power_button, *tank_cycle, *tank_pump_target, *tank_threshold, *tank_command_message;
-static thermostat_view_t expanded_tank;
+static thermostat_view_t home_cards[PANEL_PLAN_COUNT], detail_views[PANEL_PLAN_COUNT];
+static void schedule_card(lv_obj_t *parent, panel_schedule_kind_t kind);
+static void thermostat(lv_obj_t *parent, int x, int y, panel_schedule_kind_t kind, bool home);
+static lv_obj_t *force_dhw_switch;
+static lv_obj_t *tank_overlay, *tank_cycle, *tank_pump_target, *tank_threshold, *tank_command_message;
 static void open_tank(lv_event_t *event);
 static lv_obj_t *metric_values[3], *connection_label[2], *connection_dot[2], *fault_label;
 static lv_obj_t *compressor_label, *power_label;
@@ -56,9 +59,10 @@ static void setup_finish(lv_event_t *event);
 static lv_obj_t *mqtt_overlay, *mqtt_mode, *mqtt_address, *mqtt_address_label;
 static lv_obj_t *mqtt_message, *mqtt_keyboard, *mqtt_description;
 static lv_obj_t *settings_icon, *details_icon, *panel_count;
+static lv_obj_t *schedule_overlay;
 static lv_obj_t *cv_overlay, *cv_message, *cv_command_message;
 static bool cv_target_save_failed, tank_target_save_failed;
-static lv_obj_t *cv_control_values[5], *cv_request_caption;
+static lv_obj_t *cv_control_values[3], *cv_request_caption;
 static struct {
     lv_obj_t *button;
     panel_cv_action_t action;
@@ -195,9 +199,8 @@ static void cv_close(lv_event_t *event)
 {
     (void)event;
     if (cv_overlay) lv_obj_delete(cv_overlay);
-    cv_overlay = cv_message = cv_command_message = NULL;
-    cv_power_button = NULL;
-    memset(&expanded_cv, 0, sizeof(expanded_cv));
+    schedule_overlay = cv_overlay = cv_message = cv_command_message = NULL;
+    detail_views[PANEL_PLAN_CV] = (thermostat_view_t){0};
 }
 
 static void cv_adjust(lv_event_t *event)
@@ -360,6 +363,13 @@ static lv_obj_t *back_button(lv_obj_t *parent, lv_event_cb_t callback)
     return button;
 }
 
+static void force_dhw_click(lv_event_t *event)
+{
+    bool enable = !lv_obj_has_state(lv_event_get_target(event), LV_STATE_CHECKED);
+    panel_control_request(PANEL_CV_FORCE_DHW, enable);
+    refresh(NULL);
+}
+
 static void tank_control_click(lv_event_t *event)
 {
     bool enabled = !lv_obj_has_state(lv_event_get_target(event), LV_STATE_CHECKED);
@@ -371,11 +381,16 @@ static void tank_close(lv_event_t *event)
 {
     (void)event;
     if (tank_overlay) lv_obj_delete(tank_overlay);
-    tank_overlay = tank_power_button = tank_cycle = tank_pump_target = tank_threshold = tank_command_message = NULL;
+    schedule_overlay = tank_overlay = tank_cycle = tank_pump_target = tank_threshold = tank_command_message = NULL;
     tank_control_switch = NULL;
     tank_control_save_failed = false;
-    memset(&expanded_tank, 0, sizeof(expanded_tank));
-    memset(expanded_tank_buttons, 0, sizeof(expanded_tank_buttons));
+    detail_views[PANEL_PLAN_TANK] = (thermostat_view_t){0};
+}
+
+static void detail_cards(lv_obj_t *parent, panel_schedule_kind_t kind)
+{
+    thermostat(parent, 24, 66, kind, false);
+    schedule_card(parent, kind);
 }
 
 static void open_tank(lv_event_t *event)
@@ -384,41 +399,22 @@ static void open_tank(lv_event_t *event)
     if (tank_overlay || cv_overlay || settings_overlay || details_overlay) return;
     tank_overlay = box(lv_screen_active(), 0, 0, 720, 720, BG, 0);
     back_button(tank_overlay, tank_close);
-    lv_obj_t *reading = box(tank_overlay, 24, 72, 320, 332, CARD, 24);
-    label(reading, "TANK", 24, 18, body_font(), WATER);
-    expanded_tank.subtitle = label(reading, "Hot water", 24, 48, small_font(), MUTED);
-    tank_power_button = function_power_button(reading, true);
-    expanded_tank.arc = lv_arc_create(reading);
-    lv_obj_remove_style_all(expanded_tank.arc);
-    lv_obj_set_pos(expanded_tank.arc, px(60), px(82));
-    lv_obj_set_size(expanded_tank.arc, px(200), px(200));
-    lv_arc_set_rotation(expanded_tank.arc, 135); lv_arc_set_bg_angles(expanded_tank.arc, 0, 270);
-    lv_obj_set_style_arc_color(expanded_tank.arc, lv_color_hex(WATER), LV_PART_INDICATOR);
-    lv_obj_set_style_arc_color(expanded_tank.arc, lv_color_hex(0x2C4954), LV_PART_MAIN);
-    lv_obj_set_style_arc_width(expanded_tank.arc, px(9), LV_PART_INDICATOR);
-    lv_obj_set_style_arc_width(expanded_tank.arc, px(9), LV_PART_MAIN);
-    lv_obj_set_style_arc_rounded(expanded_tank.arc, true, LV_PART_INDICATOR);
-    lv_obj_set_style_arc_rounded(expanded_tank.arc, true, LV_PART_MAIN);
-    lv_obj_remove_flag(expanded_tank.arc, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
-    expanded_tank.reading = centered(reading, "WATER", 112, small_font(), WATER);
-    expanded_tank.current = centered(reading, "--", 138, compact ? &lv_font_montserrat_32 : &lv_font_montserrat_48, TEXT);
-    expanded_tank.unit = centered(reading, "°C", 194, body_font(), MUTED);
-    expanded_tank.status = centered(reading, "", 238, small_font(), MUTED);
-    tank_buttons(reading, 320, 276, expanded_tank_buttons);
-    expanded_tank.target = target_readout(reading, 320, 276);
-    lv_obj_t *target = box(tank_overlay, 364, 72, 332, 332, CARD, 24);
+    detail_cards(tank_overlay, PANEL_PLAN_TANK);
+    lv_obj_t *target = box(tank_overlay, 364, 284, 332, 120, CARD, 24);
     label(target, "Pump target", 20, 18, small_font(), MUTED);
-    tank_pump_target = label(target, "-- °C", 20, 48, compact ? &lv_font_montserrat_24 : &lv_font_montserrat_32, TEXT);
-    box(target, 20, 104, 292, 1, BORDER, 0);
-    label(target, "Reheat threshold", 20, 182, small_font(), MUTED);
-    tank_threshold = label(target, "-- °C", 20, 212, body_font(), TEXT);
-    lv_obj_t *control = box(tank_overlay, 24, 424, 672, 184, CARD, 24);
-    label(control, "Tank control", 24, 22, body_font(), WATER);
-    lv_obj_t *setting = label(control, "Prevent unnecessary tank heating", 24, 68, small_font(), MUTED);
+    tank_pump_target = label(target, "-- °C", 228, 16, body_font(), TEXT);
+    box(target, 20, 59, 292, 1, BORDER, 0);
+    label(target, "Reheat threshold", 20, 78, small_font(), MUTED);
+    tank_threshold = label(target, "-- °C", 228, 76, body_font(), TEXT);
+    lv_obj_t *control = box(tank_overlay, 24, 424, 672, 204, CARD, 24);
+    label(control, "Tank control", 24, 14, body_font(), WATER);
+    label(control, "Force DHW", 24, 58, small_font(), TEXT);
+    lv_obj_t *setting = label(control, "Prevent unnecessary tank heating", 24, 118, small_font(), MUTED);
     lv_obj_set_width(setting, px(520));
     lv_label_set_long_mode(setting, LV_LABEL_LONG_WRAP);
-    tank_control_switch = slide_switch(control, 572, 56, tank_control_click, false);
-    tank_cycle = label(control, "", 24, 132, small_font(), TEXT);
+    tank_control_switch = slide_switch(control, 572, 106, tank_control_click, false);
+    force_dhw_switch = slide_switch(control, 572, 46, force_dhw_click, false);
+    tank_cycle = label(control, "", 24, 166, small_font(), TEXT);
     lv_obj_set_width(tank_cycle, px(624));
     tank_command_message = label(tank_overlay, "", 32, 634, small_font(), MUTED);
     lv_obj_set_width(tank_command_message, px(656));
@@ -436,6 +432,508 @@ static void toggle_curve_auto(lv_event_t *event)
     refresh(NULL);
 }
 
+// Weekly schedule. The editor keeps a private draft until Save or Copy & replace.
+static const char *const weekdays[] = {"Monday","Tuesday","Wednesday","Thursday","Friday","Saturday","Sunday"};
+static const char *const day_short[] = {"Mon","Tue","Wed","Thu","Fri","Sat","Sun"};
+static lv_obj_t *schedule_lines[3], *schedule_times[3], *schedule_targets[3], *schedule_message, *edit_values[3];
+static PANEL_EXTERNAL_BSS panel_schedule_t shown_week;
+static int shown_minute, selected_day, edit_index, edit_minute, edit_target;
+static unsigned copy_days;
+static bool include_target;
+static uint16_t edit_options;
+static enum { PLAN_WEEK, PLAN_EDIT, PLAN_COPY, PLAN_DELETE, PLAN_SCOPE } plan_view;
+enum {
+    PLAN_BACK, PLAN_TOGGLE, PLAN_ADD, PLAN_SAVE, PLAN_REMOVE, PLAN_CONFIRM,
+    PLAN_COPY_DAY, PLAN_WORKDAYS, PLAN_WEEKEND, PLAN_ALL, PLAN_APPLY, PLAN_SINGLE, PLAN_LINKED,
+    PLAN_DAY = 20, PLAN_ROW = 30, PLAN_ADJUST = 40, PLAN_TARGET = 46, PLAN_TOGGLE_FORCE, PLAN_CHOICE = 64
+};
+
+static void draw_schedule(void);
+static void schedule_click(lv_event_t *event);
+
+// CV and TANK detail pages are mutually exclusive and share one editor.
+static panel_schedule_kind_t plan_kind;
+static uint32_t plan_color;
+
+static void schedule_temperature(panel_schedule_kind_t kind, int tenths, char *out, size_t size)
+{
+    if (!tenths) snprintf(out, size, "Keep");
+    else if (kind == PANEL_PLAN_TANK) snprintf(out, size, "%d °C", tenths / 10);
+    else snprintf(out, size, "%d.%d °C", tenths / 10, tenths % 10);
+}
+
+static lv_obj_t *schedule_button(lv_obj_t *parent, const char *text, int x, int y, int w, int h,
+                                 int action, uint32_t color)
+{
+    lv_obj_t *button = box(parent, x, y, w, h, color, 14);
+    lv_obj_set_style_bg_opa(button, LV_OPA_60, LV_STATE_PRESSED);
+    lv_obj_add_flag(button, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(button, schedule_click, LV_EVENT_CLICKED, (void *)(intptr_t)action);
+    if (text) lv_obj_center(label(button, text, 0, 0, body_font(), color == plan_color ? BG : TEXT));
+    if (lv_group_get_default()) lv_group_add_obj(lv_group_get_default(), button);
+    return button;
+}
+
+static void schedule_modes(panel_schedule_kind_t kind, uint16_t options, char *out, size_t size)
+{
+    if (kind == PANEL_PLAN_TANK) {
+        snprintf(out, size, "%s", options == PLAN_ON ? "Force DHW" : "");
+        return;
+    }
+    const char *boost[] = {"", "Powerful off", "Powerful 30m", "Powerful 60m", "Powerful 90m"};
+    const char *quiet[] = {"", "Quiet off", "Quiet 1", "Quiet 2", "Quiet 3"};
+    const char *heat[] = {"", "Comfort", "Efficiency"};
+    int b = panel_option(options, PLAN_BOOST), q = panel_option(options, PLAN_QUIET);
+    int h = panel_option(options, PLAN_HEATING);
+    snprintf(out, size, "%s%s%s%s%s", boost[b], b && q ? "   " : "", quiet[q],
+             (b || q) && h ? "   " : "", heat[h]);
+}
+
+static void disable_schedule_button(lv_obj_t *button)
+{
+    lv_obj_add_state(button, LV_STATE_DISABLED);
+    lv_obj_set_style_opa(button, LV_OPA_40, 0);
+}
+
+static void schedule_check(lv_obj_t *row, const char *name, bool checked, int action)
+{
+    lv_obj_t *button = schedule_button(row, NULL, 0, 0, action == PLAN_TOGGLE_FORCE ? 672 : 222, 82, action, CARD);
+    lv_obj_t *check = box(button, 16, 22, 38, 38, checked ? plan_color : BORDER, 8);
+    lv_obj_remove_flag(check, LV_OBJ_FLAG_CLICKABLE);
+    if (checked) lv_obj_center(label(check, LV_SYMBOL_OK, 0, 0, body_font(), BG));
+    label(button, name, 66, 30, small_font(), checked ? TEXT : MUTED);
+}
+
+static void schedule_choices(lv_obj_t *root, int y, const char *name, panel_option_t field,
+                             const char *const choices[], int count)
+{
+    lv_obj_t *row = box(root, 24, y, 672, 82, CARD, 18);
+    int current = panel_option(edit_options, field);
+    int base = PLAN_CHOICE + field * 16;
+    schedule_check(row, name, current != 0, base + (current ? 0 : 1));
+    int width = 444 / count;
+    for (int i = 1; i <= count; ++i) {
+        lv_obj_t *button = schedule_button(row, NULL, 222 + (i - 1) * width, 10, width - 8, 62,
+                                            base + i, current == i ? plan_color : BORDER);
+        lv_obj_center(label(button, choices[i - 1], 0, 0, small_font(), current == i ? BG : TEXT));
+        if (!panel_options_valid(plan_kind, panel_with_option(edit_options, field, i)))
+            disable_schedule_button(button);
+        else if (!current) lv_obj_set_style_opa(button, LV_OPA_60, 0);
+    }
+}
+
+static void set_next_change(panel_schedule_kind_t kind, const char *text)
+{
+    set_text(home_cards[kind].next_change, text);
+    if (detail_views[kind].next_change) set_text(detail_views[kind].next_change, text);
+}
+
+static void schedule_preview(panel_schedule_kind_t kind)
+{
+    panel_schedule_t week;
+    panel_settings_schedule(kind, &week);
+    bool details = kind == PANEL_PLAN_TANK ? tank_overlay != NULL : cv_overlay != NULL;
+    int now = week.enabled || schedule_overlay ? panel_schedule_now() : 0;
+    if (details && schedule_overlay && plan_view == PLAN_WEEK &&
+        (now != shown_minute || !panel_schedule_equal(&week, &shown_week))) draw_schedule();
+    int cursor = now, count = 0;
+    panel_schedule_event_t event;
+    char text[64];
+    if (week.enabled && now) {
+        while (count < 3 && panel_schedule_find(&week, cursor, true, &event)) {
+            cursor += event.delta;
+            if (cursor > now + 7 * 1440) break;
+            int minutes = event.slot.minute;
+            const char *day = cursor / 1440 == now / 1440 ? "Today" : day_short[event.day];
+            char temperature[16];
+            if (event.slot.tenths)
+                schedule_temperature(kind, event.slot.tenths, temperature, sizeof(temperature));
+            else {
+                uint16_t options = event.slot.options;
+                int boost = panel_option(options, PLAN_BOOST);
+                if (kind == PANEL_PLAN_TANK)
+                    schedule_modes(kind, options, temperature, sizeof(temperature));
+                else if (!!boost + !!panel_option(options, PLAN_QUIET) + !!panel_option(options, PLAN_HEATING) > 1)
+                    snprintf(temperature, sizeof(temperature), "Modes");
+                else if (boost)
+                    snprintf(temperature, sizeof(temperature), "%s", ((const char *[]){"", "Boost off", "Boost 30", "Boost 60", "Boost 90"})[boost]);
+                else schedule_modes(kind, options, temperature, sizeof(temperature));
+            }
+            if (!count) {
+                snprintf(text, sizeof(text), "%s %02d:%02d  " LV_SYMBOL_RIGHT "  %s",
+                         day, minutes / 60, minutes % 60, temperature);
+                set_next_change(kind, text);
+                if (!details) return;
+            }
+            set_text(schedule_lines[count], day);
+            snprintf(text, sizeof(text), "%02d:%02d", minutes / 60, minutes % 60);
+            set_text(schedule_times[count], text);
+            set_text(schedule_targets[count], temperature);
+            ++count;
+        }
+    }
+    if (!count) {
+        bool empty = true;
+        for (int d = 0; d < 7; ++d) if (week.days[d].count) empty = false;
+        bool paused = !empty && !week.enabled;
+        set_next_change(kind, paused ? "Schedules paused" : "");
+        if (!details) return;
+        set_text(schedule_lines[0], empty ? "Set up a week" : paused ? "Paused" : "Waiting for clock");
+    }
+    for (int i = count; i < 3; ++i) {
+        set_text(schedule_times[i], "");
+        set_text(schedule_targets[i], "");
+        if (i > 0) set_text(schedule_lines[i], "");
+    }
+}
+
+static void schedule_values(void)
+{
+    char text[32];
+    snprintf(text, sizeof(text), "%02d", edit_minute / 60);
+    set_text(edit_values[0], text);
+    snprintf(text, sizeof(text), "%02d", edit_minute % 60);
+    set_text(edit_values[1], text);
+    schedule_temperature(plan_kind, edit_target, text, sizeof(text));
+    set_text(edit_values[2], text);
+}
+
+static void schedule_days(char text[80], unsigned days, const char *separator)
+{
+    text[0] = 0;
+    for (int d = 0; d < 7; ++d) if (days & (1u << d)) {
+        if (*text) strcat(text, separator);
+        strcat(text, day_short[d]);
+    }
+}
+
+static void draw_schedule(void)
+{
+    lv_obj_t *root = schedule_overlay;
+    lv_obj_clean(root);
+    back_button(root, schedule_click);
+    bool tank = plan_kind == PANEL_PLAN_TANK;
+    const char *target_label = tank ? "Tank target" : "Room target";
+    const char *title = plan_view == PLAN_WEEK ? (tank ? "TANK schedules" : "CV schedules") : plan_view == PLAN_COPY ? "Copy day" :
+                        plan_view == PLAN_DELETE ? "Delete time" : edit_index < 0 ? "Add time" : "Edit time";
+    label(root, title, 24, 24, body_font(), TEXT);
+    schedule_message = centered(root, "", 590, small_font(), plan_color);
+    char text[96];
+    if (plan_view == PLAN_WEEK) {
+        panel_settings_schedule(plan_kind, &shown_week);
+        shown_minute = panel_schedule_now();
+        label(root, shown_week.enabled ? "On" : "Off", 436, 28, small_font(), MUTED);
+        show_switch(slide_switch(root, 482, 16, schedule_click, false), shown_week.enabled);
+    }
+    panel_schedule_day_t *day = &shown_week.days[selected_day];
+    if (plan_view == PLAN_WEEK || plan_view == PLAN_COPY) {
+        bool copy = plan_view == PLAN_COPY;
+        for (int d = 0; d < 7; ++d) {
+            bool selected = copy ? (copy_days & (1u << d)) != 0 : d == selected_day;
+            lv_obj_t *button = schedule_button(root, day_short[d], 24 + d * 97, 88, 90, 66,
+                                               PLAN_DAY + d, selected ? plan_color : BORDER);
+            if (copy && d == selected_day) lv_obj_set_style_opa(button, LV_OPA_40, 0);
+            if (!copy && shown_minute && d == shown_minute / 1440 % 7)
+                lv_obj_remove_flag(box(button, 30, 55, 30, 4, selected ? BG : plan_color, 2), LV_OBJ_FLAG_CLICKABLE);
+        }
+        snprintf(text, sizeof(text), "%s%s", copy ? "Copy from " : "", weekdays[selected_day]);
+        label(root, text, 28, 180, body_font(), TEXT);
+        if (copy) {
+            schedule_button(root, "Weekdays", 24, 244, 216, 76, PLAN_WORKDAYS, BORDER);
+            schedule_button(root, "Weekend", 252, 244, 216, 76, PLAN_WEEKEND, BORDER);
+            schedule_button(root, "All days", 480, 244, 216, 76, PLAN_ALL, BORDER);
+            lv_obj_t *info = box(root, 24, 364, 672, 146, CARD, 20);
+            centered(info, copy_days ? "Replace all times on these days?" : "Select one or more days above", 32, body_font(), TEXT);
+            schedule_days(text, copy_days, "   ");
+            centered(info, text, 82, body_font(), plan_color);
+            schedule_button(root, "Cancel", 24, 624, 324, 72, PLAN_BACK, BORDER);
+            schedule_button(root, "Copy & replace", 372, 624, 324, 72, PLAN_APPLY, plan_color);
+            return;
+        }
+        label(root, "Linked days", 196, 182, small_font(), MUTED);
+        label(root, target_label, 490, 182, small_font(), MUTED);
+        lv_obj_t *list = box(root, 24, 218, 672, 352, BG, 0);
+        lv_obj_add_flag(list, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_set_scroll_dir(list, LV_DIR_VER);
+        panel_schedule_event_t current, next;
+        bool active = shown_week.enabled && panel_schedule_find(&shown_week, shown_minute, false, &current);
+        bool future = shown_week.enabled && panel_schedule_find(&shown_week, shown_minute, true, &next);
+        for (unsigned i = 0; i < day->count; ++i) {
+            panel_schedule_slot_t slot = day->slots[i];
+            lv_obj_t *button = schedule_button(list, NULL, 0, i * 90, 664, 80, PLAN_ROW + i, CARD);
+            snprintf(text, sizeof(text), "%02d:%02d", slot.minute / 60, slot.minute % 60);
+            int y = slot.options ? 9 : 26;
+            label(button, text, 24, y, body_font(), TEXT);
+            if (active && current.day == selected_day && current.index == (int)i)
+                label(button, "Now", 102, y + 3, small_font(), MUTED);
+            else if (future && next.day == selected_day && next.index == (int)i)
+                label(button, "Next", 102, y + 3, small_font(), plan_color);
+            if (slot.group) {
+                schedule_days(text, panel_schedule_group_days(&shown_week, slot.group), " ");
+                label(button, text, 172, y + 3, small_font(), MUTED);
+            }
+            if (slot.tenths) {
+                schedule_temperature(plan_kind, slot.tenths, text, sizeof(text));
+                label(button, text, 466, y, body_font(), plan_color);
+            }
+            if (slot.options) {
+                schedule_modes(plan_kind, slot.options, text, sizeof(text));
+                label(button, text, 24, 45, small_font(), plan_color);
+            }
+            label(button, LV_SYMBOL_RIGHT, 616, 28, small_font(), MUTED);
+        }
+        if (!day->count) {
+            centered(list, "No changes on this day", 124, body_font(), TEXT);
+            centered(list, "The previous target stays in effect.", 174, small_font(), MUTED);
+        }
+        set_text(schedule_message, !shown_week.enabled ? "Paused. Turn on to use this schedule." :
+                 !shown_minute ? "Waiting for clock sync" : day->count > 4 ?
+                 "Scroll for more times" : "Each target stays until the next change.");
+        schedule_button(root, "Copy day", 24, 624, 324, 72, PLAN_COPY_DAY, BORDER);
+        schedule_button(root, "+ Add time", 372, 624, 324, 72, PLAN_ADD, plan_color);
+        return;
+    }
+    if (plan_view == PLAN_SCOPE) {
+        panel_schedule_slot_t slot = day->slots[edit_index];
+        char before[24], after[24];
+        schedule_temperature(plan_kind, slot.tenths, before, sizeof(before));
+        schedule_temperature(plan_kind, include_target ? edit_target : 0, after, sizeof(after));
+        centered(root, "Which days should change?", 136, body_font(), TEXT);
+        lv_obj_t *info = box(root, 24, 202, 672, 184, CARD, 20);
+        snprintf(text, sizeof(text), "%02d:%02d   %s    " LV_SYMBOL_RIGHT "    %02d:%02d   %s",
+                 slot.minute / 60, slot.minute % 60, before, edit_minute / 60, edit_minute % 60, after);
+        centered(info, text, 32, body_font(), TEXT);
+        schedule_modes(plan_kind, edit_options, text, sizeof(text));
+        centered(info, text, 72, small_font(), TEXT);
+        schedule_days(text, panel_schedule_group_days(&shown_week, slot.group), "   ");
+        centered(info, text, 108, body_font(), plan_color);
+        snprintf(text, sizeof(text), "Only this one unlinks %s.", weekdays[selected_day]);
+        centered(root, text, 454, small_font(), MUTED);
+        schedule_button(root, "Only this one", 24, 624, 324, 72, PLAN_SINGLE, BORDER);
+        schedule_button(root, "All copies", 372, 624, 324, 72, PLAN_LINKED, plan_color);
+        return;
+    }
+    if (plan_view == PLAN_DELETE) {
+        panel_schedule_slot_t slot = shown_week.days[selected_day].slots[edit_index];
+        char temperature[16];
+        temperature[0] = 0;
+        if (slot.tenths) schedule_temperature(plan_kind, slot.tenths, temperature, sizeof(temperature));
+        snprintf(text, sizeof(text), "%s   %02d:%02d   %s", weekdays[selected_day], slot.minute / 60,
+                 slot.minute % 60, temperature);
+        char before_delete[80];
+        schedule_modes(plan_kind, slot.options, before_delete, sizeof(before_delete));
+        centered(root, before_delete, 356, small_font(), TEXT);
+        centered(root, "Delete this change?", 240, body_font(), TEXT);
+        centered(root, text, 308, body_font(), plan_color);
+        schedule_button(root, "Cancel", 24, 624, 324, 72, PLAN_BACK, BORDER);
+        schedule_button(root, "Delete", 372, 624, 324, 72, PLAN_CONFIRM, 0x943F3C);
+        return;
+    }
+    centered(root, weekdays[selected_day], 24, body_font(), plan_color);
+    for (int i = 0; i < 2; ++i) {
+        lv_obj_t *card = box(root, i ? 368 : 24, 84, 328, 102, CARD, 18);
+        centered(card, i ? "Minute" : "Hour", 12, small_font(), MUTED);
+        schedule_button(card, "-", 12, 14, 86, 74, PLAN_ADJUST + i * 2, BORDER);
+        schedule_button(card, "+", 230, 14, 86, 74, PLAN_ADJUST + i * 2 + 1, BORDER);
+        edit_values[i] = centered(card, "", 46, compact ? &lv_font_montserrat_20 : &lv_font_montserrat_26, TEXT);
+    }
+    lv_obj_t *target = box(root, 24, 202, 672, 82, CARD, 18);
+    schedule_check(target, target_label, include_target, PLAN_TARGET);
+    lv_obj_t *adjust = box(target, 222, 0, 444, 82, CARD, 0);
+    lv_obj_set_style_bg_opa(adjust, LV_OPA_TRANSP, 0);
+    edit_values[2] = centered(adjust, "", 28, body_font(), TEXT);
+    lv_obj_t *minus = schedule_button(adjust, tank ? "- 1" : "- 0.5", 0, 10, 112, 62, PLAN_ADJUST + 4, BORDER);
+    lv_obj_t *plus = schedule_button(adjust, tank ? "+ 1" : "+ 0.5", 324, 10, 112, 62, PLAN_ADJUST + 5, BORDER);
+    if (!include_target) {
+        disable_schedule_button(minus);
+        disable_schedule_button(plus);
+        lv_obj_set_style_opa(edit_values[2], LV_OPA_40, 0);
+    }
+    schedule_values();
+    if (tank) {
+        lv_obj_t *force = box(root, 24, 298, 672, 82, CARD, 18);
+        schedule_check(force, "Force DHW", edit_options == PLAN_ON, PLAN_TOGGLE_FORCE);
+        centered(root, "Force DHW requires TANK to be on.", 418, small_font(), MUTED);
+    } else {
+        const char *boost[] = {"Off", "30 min", "60 min", "90 min"};
+        const char *quiet[] = {"Off", "1", "2", "3"};
+        const char *heat[] = {"Comfort", "Efficiency"};
+        schedule_choices(root, 298, "Powerful", PLAN_BOOST, boost, 4);
+        schedule_choices(root, 394, "Quiet", PLAN_QUIET, quiet, 4);
+        schedule_choices(root, 490, "Heating control", PLAN_HEATING, heat, 2);
+    }
+    set_text(schedule_message, "Only checked settings will change.");
+    schedule_button(root, edit_index < 0 ? "Cancel" : "Delete", 24, 624, 324, 72,
+                    edit_index < 0 ? PLAN_BACK : PLAN_REMOVE, edit_index < 0 ? BORDER : 0x743B39);
+    schedule_button(root, "Save", 372, 624, 324, 72, PLAN_SAVE, plan_color);
+}
+
+static void schedule_click(lv_event_t *event)
+{
+    int action = (int)(intptr_t)lv_event_get_user_data(event);
+    if (lv_obj_check_type(lv_event_get_target(event), &lv_switch_class)) action = PLAN_TOGGLE;
+    panel_schedule_t updated = shown_week;
+    panel_schedule_day_t *day = &updated.days[selected_day];
+    bool save = false;
+    if (action == PLAN_BACK) {
+        if (plan_view == PLAN_WEEK) {
+            lv_obj_delete(schedule_overlay);
+            schedule_overlay = NULL;
+            refresh(NULL);
+            return;
+        }
+        plan_view = (plan_view == PLAN_DELETE || plan_view == PLAN_SCOPE) ? PLAN_EDIT : PLAN_WEEK;
+    } else if (action == PLAN_TOGGLE) {
+        updated.enabled = !updated.enabled;
+        save = true;
+    } else if (action == PLAN_COPY_DAY) {
+        copy_days = 0;
+        plan_view = PLAN_COPY;
+    } else if (action == PLAN_WORKDAYS || action == PLAN_WEEKEND || action == PLAN_ALL) {
+        copy_days = (action == PLAN_WORKDAYS ? 31u : action == PLAN_WEEKEND ? 96u : 127u) & ~(1u << selected_day);
+    } else if (action == PLAN_APPLY) {
+        if (!copy_days) { set_text(schedule_message, "Select a day first"); return; }
+        panel_schedule_copy_day(&updated, selected_day, copy_days);
+        save = true;
+    } else if (action >= PLAN_CHOICE) {
+        int choice = action - PLAN_CHOICE;
+        uint16_t options = panel_with_option(edit_options, choice / 16, choice % 16);
+        if (!panel_options_valid(plan_kind, options)) return;
+        edit_options = options;
+    } else if (action == PLAN_TOGGLE_FORCE) {
+        edit_options = edit_options == PLAN_ON ? PLAN_KEEP : PLAN_ON;
+    } else if (action == PLAN_TARGET) {
+        include_target = !include_target;
+    } else if (action >= PLAN_ADJUST) {
+        int field = (action - PLAN_ADJUST) / 2, step = action % 2 ? 1 : -1;
+        if (field == 0) edit_minute = (edit_minute + step * 60 + 1440) % 1440;
+        if (field == 1) edit_minute = edit_minute / 60 * 60 + (edit_minute % 60 + step * 5 + 60) % 60;
+        step *= plan_kind == PANEL_PLAN_TANK ? 10 : PANEL_ROOM_TARGET_STEP;
+        if (field == 2 && include_target && panel_schedule_target_valid(plan_kind, edit_target + step))
+            edit_target += step;
+        schedule_values();
+        set_text(schedule_message, "Only checked settings will change.");
+        return;
+    } else if (action >= PLAN_ROW || action == PLAN_ADD) {
+        if (action == PLAN_ADD && day->count == PANEL_SCHEDULE_LIMIT) {
+            set_text(schedule_message, "Maximum of eight times per day");
+            return;
+        }
+        edit_index = action == PLAN_ADD ? -1 : action - PLAN_ROW;
+        edit_options = edit_index < 0 ? 0 : day->slots[edit_index].options;
+        include_target = edit_index < 0 || day->slots[edit_index].tenths != 0;
+        if (edit_index >= 0) {
+            edit_minute = day->slots[edit_index].minute;
+            edit_target = day->slots[edit_index].tenths;
+        } else {
+            edit_minute = day->count ? (day->slots[day->count - 1].minute + 60) % 1440 : 420;
+        }
+        if (edit_index < 0 || !include_target) {
+            if (plan_kind == PANEL_PLAN_TANK) {
+                panel_tank_goal_t goal;
+                panel_tank_goal_snapshot(&goal);
+                edit_target = (goal.known ? goal.value : PANEL_TANK_TARGET_DEFAULT) * 10;
+            } else {
+                panel_room_control_input_t room;
+                panel_room_control_input(&room);
+                edit_target = room.target.known ? (int)lroundf(room.target.value * 10) : 200;
+            }
+        }
+        plan_view = PLAN_EDIT;
+    } else if (action >= PLAN_DAY) {
+        int d = action - PLAN_DAY;
+        if (plan_view != PLAN_COPY) selected_day = d;
+        else if (d != selected_day) copy_days ^= 1u << d;
+    } else if (action == PLAN_REMOVE) {
+        plan_view = PLAN_DELETE;
+    } else if (action == PLAN_SAVE || action == PLAN_SINGLE || action == PLAN_LINKED || action == PLAN_CONFIRM) {
+        int target = include_target ? edit_target : 0;
+        if (action != PLAN_CONFIRM && !target && !edit_options) {
+            set_text(schedule_message, "Check at least one setting");
+            return;
+        }
+        if (edit_index >= 0 && (action == PLAN_SAVE || action == PLAN_LINKED)) {
+            panel_schedule_slot_t old = day->slots[edit_index];
+            // Choosing Only this one can unlink a day without changing any values.
+            if (action == PLAN_SAVE && old.group) {
+                plan_view = PLAN_SCOPE;
+                draw_schedule();
+                return;
+            }
+            if (old.minute == edit_minute && old.tenths == target && old.options == edit_options) {
+                plan_view = PLAN_WEEK;
+                draw_schedule();
+                return;
+            }
+        }
+        panel_schedule_slot_t slot = {edit_minute, target, 0, edit_options};
+        int conflict = panel_schedule_edit(&updated, selected_day, edit_index,
+                                           action == PLAN_CONFIRM ? NULL : &slot, action == PLAN_LINKED);
+        if (conflict == -2) {
+            plan_view = PLAN_WEEK;
+            draw_schedule();
+            return;
+        }
+        if (conflict >= 0) {
+            char message[64];
+            if (action == PLAN_SAVE) set_text(schedule_message, "This time already exists");
+            else {
+                snprintf(message, sizeof(message), "%s already has a time at %02d:%02d",
+                         weekdays[conflict], edit_minute / 60, edit_minute % 60);
+                set_text(schedule_message, message);
+            }
+            return;
+        }
+        save = true;
+    }
+    if (save) {
+        panel_schedule_t actual;
+        panel_settings_schedule(plan_kind, &actual);
+        if (!panel_schedule_equal(&actual, &shown_week)) {
+            plan_view = PLAN_WEEK;
+            draw_schedule();
+            set_text(schedule_message, "Schedule changed on another panel. Try again.");
+            return;
+        }
+        if (!panel_settings_save_schedule(plan_kind, &updated)) {
+            set_text(schedule_message, "Could not save schedule");
+            return;
+        }
+        plan_view = PLAN_WEEK;
+    }
+    draw_schedule();
+}
+
+static void open_schedule(lv_event_t *event)
+{
+    (void)event;
+    if (schedule_overlay) return;
+    selected_day = panel_schedule_now() / 1440 % 7;
+    plan_view = PLAN_WEEK;
+    schedule_overlay = box(plan_kind == PANEL_PLAN_TANK ? tank_overlay : cv_overlay, 0, 0, 720, 720, BG, 0);
+    lv_obj_add_flag(schedule_overlay, LV_OBJ_FLAG_CLICKABLE);
+    draw_schedule();
+}
+
+static void schedule_card(lv_obj_t *parent, panel_schedule_kind_t kind)
+{
+    plan_kind = kind;
+    plan_color = kind == PANEL_PLAN_TANK ? WATER : HEAT;
+    lv_obj_t *summary = box(parent, 364, 66, 332, 202, CARD, 24);
+    lv_obj_add_flag(summary, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(summary, open_schedule, LV_EVENT_CLICKED, NULL);
+    if (lv_group_get_default()) lv_group_add_obj(lv_group_get_default(), summary);
+    label(summary, "Schedules", 20, 16, body_font(), TEXT);
+    label(summary, LV_SYMBOL_RIGHT, 292, 20, small_font(), plan_color);
+    for (int i = 0; i < 3; ++i) {
+        int y = 60 + i * 42;
+        uint32_t color = i ? MUTED : plan_color;
+        schedule_lines[i] = label(summary, "", 20, y, body_font(), color);
+        schedule_times[i] = label(summary, "", 124, y, body_font(), color);
+        schedule_targets[i] = label(summary, "", 212, y, body_font(), color);
+    }
+}
+
 static void open_cv(lv_event_t *event)
 {
     (void)event;
@@ -445,52 +943,19 @@ static void open_cv(lv_event_t *event)
     /* A fixed square layout keeps every action visible on both displays. */
     back_button(cv_overlay, cv_close);
 
-    lv_obj_t *reading = box(cv_overlay, 24, 72, 320, 332, CARD, 24);
-    label(reading, "CV", 24, 18, body_font(), HEAT);
-    expanded_cv.subtitle = label(reading, "", 24, 48, small_font(), MUTED);
-    cv_power_button = function_power_button(reading, false);
-    expanded_cv.arc = lv_arc_create(reading);
-    lv_obj_remove_style_all(expanded_cv.arc);
-    lv_obj_set_pos(expanded_cv.arc, px(60), px(82));
-    lv_obj_set_size(expanded_cv.arc, px(200), px(200));
-    lv_arc_set_rotation(expanded_cv.arc, 135);
-    lv_arc_set_bg_angles(expanded_cv.arc, 0, 270);
-    lv_obj_set_style_arc_color(expanded_cv.arc, lv_color_hex(HEAT), LV_PART_INDICATOR);
-    lv_obj_set_style_arc_color(expanded_cv.arc, lv_color_hex(0x4A3F37), LV_PART_MAIN);
-    lv_obj_set_style_arc_width(expanded_cv.arc, px(9), LV_PART_INDICATOR);
-    lv_obj_set_style_arc_width(expanded_cv.arc, px(9), LV_PART_MAIN);
-    lv_obj_set_style_arc_rounded(expanded_cv.arc, true, LV_PART_INDICATOR);
-    lv_obj_set_style_arc_rounded(expanded_cv.arc, true, LV_PART_MAIN);
-    lv_obj_remove_flag(expanded_cv.arc, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
-    expanded_cv.reading = centered(reading, "ROOM", 112, small_font(), HEAT);
-    expanded_cv.current = centered(reading, "--", 138,
-        compact ? &lv_font_montserrat_32 : &lv_font_montserrat_48, TEXT);
-    expanded_cv.unit = centered(reading, "°C", 194, body_font(), MUTED);
-    expanded_cv.status = centered(reading, "", 238, small_font(), MUTED);
-
-    lv_obj_t *target = box(cv_overlay, 364, 72, 332, 332, CARD, 24);
-    cv_target_buttons(reading, 320, 276);
-    expanded_cv.target = target_readout(reading, 320, 276);
-    box(target, 20, 104, 292, 1, BORDER, 0);
-    label(target, "Space heating", 20, 18, small_font(), MUTED);
-    label(target, "Heating control", 20, 182, small_font(), MUTED);
-    cv_control_values[0] = label(target, "--", 20, 48, body_font(), HEAT);
-    cv_control_values[1] = label(target, "--", 218, 182, small_font(), HEAT);
-    for (int i = 0; i < 2; ++i) {
-        lv_obj_set_width(cv_control_values[i], px(i ? 94 : 292));
-        lv_label_set_long_mode(cv_control_values[i], LV_LABEL_LONG_DOT);
-        lv_obj_set_style_text_align(cv_control_values[i], i ? LV_TEXT_ALIGN_RIGHT : LV_TEXT_ALIGN_LEFT, 0);
-    }
+    detail_cards(cv_overlay, PANEL_PLAN_CV);
+    lv_obj_t *target = box(cv_overlay, 364, 284, 332, 120, CARD, 24);
+    label(target, "Heating control", 20, 12, small_font(), MUTED);
     cv_button_count = 0;
-    cv_control_button(target, "Comfort", 20, 212, 140, 52, PANEL_CV_COMFORT, 0);
-    cv_control_button(target, "Efficiency", 172, 212, 140, 52, PANEL_CV_EFFICIENCY, 1);
+    cv_control_button(target, "Comfort", 16, 44, 144, 60, PANEL_CV_COMFORT, 0);
+    cv_control_button(target, "Efficiency", 172, 44, 144, 60, PANEL_CV_EFFICIENCY, 1);
 
     lv_obj_t *power = box(cv_overlay, 24, 420, 320, 132, CARD, 24);
     lv_obj_t *quiet_card = box(cv_overlay, 364, 420, 332, 132, CARD, 24);
     label(power, "Powerful", 20, 18, body_font(), TEXT);
     label(quiet_card, "Quiet", 20, 18, body_font(), TEXT);
-    cv_control_values[2] = label(power, "--", 224, 22, small_font(), HEAT);
-    cv_control_values[3] = label(quiet_card, "--", 236, 22, small_font(), HEAT);
+    cv_control_values[0] = label(power, "--", 224, 22, small_font(), HEAT);
+    cv_control_values[1] = label(quiet_card, "--", 236, 22, small_font(), HEAT);
     const char *powerful[] = {"Off", "30 min", "60 min", "90 min"};
     const char *quiet[] = {"Off", "1", "2", "3"};
     for (int i = 0; i < 4; ++i) {
@@ -499,7 +964,7 @@ static void open_cv(lv_event_t *event)
     }
     lv_obj_t *curve = box(cv_overlay, 24, 568, 672, 86, CARD, 24);
     cv_request_caption = label(curve, "Curve shift", 20, 14, small_font(), MUTED);
-    cv_control_values[4] = label(curve, "--", 20, 40, body_font(), HEAT);
+    cv_control_values[2] = label(curve, "--", 20, 40, body_font(), HEAT);
     curve_auto_label = label(curve, "Auto", 222, 31, body_font(), TEXT);
     curve_auto_switch = slide_switch(curve, 284, 21, toggle_curve_auto, false);
     cv_control_button(curve, "-1 K", 384, 18, 120, 50, PANEL_CV_SHIFT, -1);
@@ -1625,24 +2090,27 @@ static void equipment_icon(lv_obj_t *parent, bool tank, uint32_t accent)
     }
 }
 
-static void thermostat(lv_obj_t *parent, int x, int y, bool tank, thermostat_view_t *view)
+static void thermostat(lv_obj_t *parent, int x, int y, panel_schedule_kind_t kind, bool home)
 {
+    thermostat_view_t *view = home ? &home_cards[kind] : &detail_views[kind];
+    bool tank = kind == PANEL_PLAN_TANK;
     uint32_t accent = tank ? WATER : HEAT;
     lv_obj_t *card = box(parent, x, y, 318, 344, CARD, 26);
-    lv_obj_add_flag(card, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_add_event_cb(card, tank ? open_tank : open_cv, LV_EVENT_CLICKED, NULL);
+    if (home) {
+        lv_obj_add_flag(card, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_event_cb(card, tank ? open_tank : open_cv, LV_EVENT_CLICKED, NULL);
+    }
     lv_obj_set_style_border_width(card, 1, 0);
     lv_obj_set_style_border_color(card, lv_color_hex(BORDER), 0);
     equipment_icon(card, tank, accent);
-    home_power_buttons[tank ? 1 : 0] = function_power_button(card, tank);
-    label(card, tank ? "TANK" : "CV", 82, 22,
+    view->power = function_power_button(card, tank);
+    label(card, tank ? "TANK" : "CV", 82, compact ? 26 : 29,
           compact ? &lv_font_montserrat_20 : &lv_font_montserrat_26, TEXT);
-    view->subtitle = label(card, tank ? "Hot water" : "Space heating", 82, 55, small_font(), MUTED);
 
     /* Read-only temperature indication; this arc never sends a setpoint. */
     lv_obj_t *arc = lv_arc_create(card);
     lv_obj_remove_style_all(arc);
-    lv_obj_set_pos(arc, px(52), px(84));
+    lv_obj_set_pos(arc, px(52), px(64));
     lv_obj_set_size(arc, px(214), px(214));
     lv_arc_set_rotation(arc, 135);
     lv_arc_set_bg_angles(arc, 0, 270);
@@ -1659,15 +2127,17 @@ static void thermostat(lv_obj_t *parent, int x, int y, bool tank, thermostat_vie
     lv_obj_set_style_bg_opa(arc, LV_OPA_TRANSP, LV_PART_KNOB);
     lv_obj_remove_flag(arc, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_remove_flag(arc, LV_OBJ_FLAG_SCROLLABLE);
-    view->reading = centered(card, tank ? "WATER" : "ROOM", 130, small_font(), accent);
-    view->current = centered(card, "--", 154,
+    centered(card, tank ? "WATER" : "ROOM", 106, small_font(), accent);
+    view->current = centered(card, "--", 130,
              compact ? &lv_font_montserrat_32 : &lv_font_montserrat_48, TEXT);
-    view->unit = centered(card, "°C", 208, body_font(), MUTED);
-    view->status = centered(card, "Awaiting data", 248, small_font(), MUTED);
+    centered(card, "°C", 184, body_font(), MUTED);
+    view->status = centered(card, "Awaiting data", 212, small_font(), MUTED);
 
-    if (!tank) cv_target_buttons(card, 318, 276);
-    else tank_buttons(card, 318, 276, tank_target_buttons);
-    view->target = target_readout(card, 318, 276);
+    const int controls_y = 256;
+    if (!tank) cv_target_buttons(card, 318, controls_y);
+    else tank_buttons(card, 318, controls_y, view->tank_buttons);
+    view->target = target_readout(card, 318, controls_y);
+    view->next_change = centered(card, "", 308, small_font(), accent);
 }
 
 static void format_reading(char *text, size_t size, panel_hm_reading_t reading,
@@ -1790,97 +2260,82 @@ static void refresh(lv_timer_t *timer)
     panel_hm_reading_t room_target = room.target;
     panel_cv_command_snapshot_t command;
     panel_control_snapshot(&command);
-    for (int tank = 0; tank < 2; ++tank) {
+    schedule_preview(PANEL_PLAN_CV);
+    schedule_preview(PANEL_PLAN_TANK);
+    for (int kind = 0; kind < PANEL_PLAN_COUNT; ++kind) {
+        bool tank = kind == PANEL_PLAN_TANK;
         panel_hm_reading_t current = tank ? field[PANEL_HM_TANK_TEMP] : room_view.temperature;
-        format_reading(text, sizeof(text), current, "", tank ? 2 : 1);
+        char current_text[32];
+        format_reading(current_text, sizeof(current_text), current, "", tank ? 2 : 1);
         if (current.known && tank) {
-            size_t length = strlen(text);
-            while (length > 2 && text[length - 1] == '0' && text[length - 2] != '.') text[--length] = '\0';
-        }
-        set_text(thermostats[tank].current, text);
-        set_text(thermostats[tank].reading, tank ? "WATER" : "ROOM");
-        set_text(thermostats[tank].unit, "°C");
-        if (!tank) {
-            set_text(thermostats[tank].subtitle, "Room temperature");
+            size_t length = strlen(current_text);
+            while (length > 2 && current_text[length - 1] == '0' && current_text[length - 2] != '.') current_text[--length] = '\0';
         }
         panel_hm_reading_t target = room_target;
-        if (tank) {
-            target = (panel_hm_reading_t){.known = true, .value = command.tank_target};
-            for (int i = 0; i < 2; ++i) {
-                int next = command.tank_target + (i ? 1 : -1);
-                bool enabled =
-                    next >= PANEL_TANK_TARGET_MIN && next <= PANEL_TANK_TARGET_MAX;
-                if (enabled) lv_obj_remove_state(tank_target_buttons[i], LV_STATE_DISABLED);
-                else lv_obj_add_state(tank_target_buttons[i], LV_STATE_DISABLED);
-                lv_obj_set_style_opa(tank_target_buttons[i], enabled ? LV_OPA_COVER : LV_OPA_40, 0);
-            }
-        }
+        if (tank) target = (panel_hm_reading_t){.known = true, .value = command.tank_target};
         format_reading(text, sizeof(text), target, " °C", 1);
-        set_text(thermostats[tank].target, text);
-        set_text(thermostats[tank].status, !tank && cv_target_save_failed ? "Cannot save target" :
-            operating_status(&state, tank, tank ? current.known : field[PANEL_HM_POWER_STATE].known));
+        const char *status = operating_status(&state, tank, tank ? current.known : field[PANEL_HM_POWER_STATE].known);
         if (tank && (command.tank_pending || command.tank_failed))
-            set_text(thermostats[tank].status, command.tank_pending ? "Setting target..." : "Target unconfirmed");
-        if (tank && tank_target_save_failed) set_text(thermostats[tank].status, "Cannot save target");
-        lv_obj_set_style_arc_opa(thermostats[tank].arc,
-            current.known ? LV_OPA_COVER : LV_OPA_TRANSP, LV_PART_INDICATOR);
-        lv_arc_set_range(thermostats[tank].arc, 0, tank ? 1000 : 400);
-        lv_arc_set_value(thermostats[tank].arc, current.known ? (int)(current.value * 10) : 0);
+            status = command.tank_pending ? "Setting target..." : "Target unconfirmed";
+        if (tank ? tank_target_save_failed : cv_target_save_failed) status = "Cannot save target";
+        bool on = tank ? command.tank_on : command.cv_on;
+        bool supported = tank || (field[PANEL_HM_MODE].value == 0 || field[PANEL_HM_MODE].value == 3 || field[PANEL_HM_MODE].value == 4);
+        bool enabled = command.available && command.functions_known && state.mqtt_status == PANEL_HM_LIVE &&
+            !command.cv_busy && supported && (tank || master.master);
+        uint32_t accent = tank ? WATER : HEAT;
+        thermostat_view_t *cards[] = {&home_cards[kind], &detail_views[kind]};
+        for (int n = 0; n < 2; ++n) {
+            thermostat_view_t *view = cards[n];
+            if (!view->power) continue;
+            set_text(view->current, current_text);
+            set_text(view->target, text);
+            set_text(view->status, status);
+            if (tank) {
+                for (int i = 0; i < 2; ++i) {
+                    int next = command.tank_target + (i ? 1 : -1);
+                    bool can_adjust =
+                        next >= PANEL_TANK_TARGET_MIN && next <= PANEL_TANK_TARGET_MAX;
+                    if (can_adjust) lv_obj_remove_state(view->tank_buttons[i], LV_STATE_DISABLED);
+                    else lv_obj_add_state(view->tank_buttons[i], LV_STATE_DISABLED);
+                    lv_obj_set_style_opa(view->tank_buttons[i], can_adjust ? LV_OPA_COVER : LV_OPA_40, 0);
+                }
+            }
+            lv_obj_set_style_arc_opa(view->arc,
+                current.known ? LV_OPA_COVER : LV_OPA_TRANSP, LV_PART_INDICATOR);
+            lv_arc_set_range(view->arc, 0, tank ? 1000 : 400);
+            lv_arc_set_value(view->arc, current.known ? (int)(current.value * 10) : 0);
+            lv_obj_set_style_bg_color(view->power, lv_color_hex(on ? tank ? 0x203D47 : 0x3C332E : CARD), 0);
+            lv_obj_set_style_border_color(view->power, lv_color_hex(on ? accent : BORDER), 0);
+            lv_obj_set_style_text_color(lv_obj_get_child(view->power, 0), lv_color_hex(on ? accent : MUTED), 0);
+            if (on) lv_obj_add_state(view->power, LV_STATE_CHECKED);
+            else lv_obj_remove_state(view->power, LV_STATE_CHECKED);
+            if (enabled) lv_obj_remove_state(view->power, LV_STATE_DISABLED);
+            else lv_obj_add_state(view->power, LV_STATE_DISABLED);
+            lv_obj_set_style_opa(view->power, enabled ? LV_OPA_COVER : LV_OPA_40, 0);
+        }
     }
     if (tank_overlay) {
-        set_text(expanded_tank.current, lv_label_get_text(thermostats[1].current));
-        set_text(expanded_tank.status, lv_label_get_text(thermostats[1].status));
-        set_text(expanded_tank.target, lv_label_get_text(thermostats[1].target));
-        lv_arc_set_range(expanded_tank.arc, 0, 1000);
-        lv_arc_set_value(expanded_tank.arc, lv_arc_get_value(thermostats[1].arc));
-        lv_obj_set_style_arc_opa(expanded_tank.arc, field[PANEL_HM_TANK_TEMP].known ? LV_OPA_COVER : LV_OPA_TRANSP, LV_PART_INDICATOR);
-        for (int i = 0; i < 2; ++i) {
-            bool enabled = command.tank_target + (i ? 1 : -1) >= PANEL_TANK_TARGET_MIN &&
-                command.tank_target + (i ? 1 : -1) <= PANEL_TANK_TARGET_MAX;
-            if (enabled) lv_obj_remove_state(expanded_tank_buttons[i], LV_STATE_DISABLED);
-            else lv_obj_add_state(expanded_tank_buttons[i], LV_STATE_DISABLED);
-        }
         format_reading(text, sizeof(text), field[PANEL_HM_TANK_TARGET], " °C", 0); set_text(tank_pump_target, text);
         if (field[PANEL_HM_TANK_DELTA].known) snprintf(text, sizeof(text), "%.0f °C", command.tank_target + (double)field[PANEL_HM_TANK_DELTA].value);
         else snprintf(text, sizeof(text), "-- °C");
         set_text(tank_threshold, text);
         bool reached = field[PANEL_HM_TANK_TEMP].known && field[PANEL_HM_TANK_TEMP].value >= command.tank_target;
         set_text(tank_cycle, !command.functions_known ? "Waiting for pump status" : !command.tank_on ? "Tank is Off" :
+            field[PANEL_HM_FORCE_DHW].known && field[PANEL_HM_FORCE_DHW].value ? "Force DHW active" :
             !command.tank_control ? "Pump controls the tank target" :
             !field[PANEL_HM_COMPRESSOR].known || !field[PANEL_HM_VALVE].known ? "Waiting for pump status" :
             !command.tank_heating ? "Waiting for the reheat threshold" :
             reached ? "Waiting for tank heating to stop" : "Heating to the UI target");
+        bool available = command.available && !command.busy && panel_force_dhw_allowed(&state) &&
+                         field[PANEL_HM_FORCE_DHW].known;
+        show_switch(force_dhw_switch, field[PANEL_HM_FORCE_DHW].known && field[PANEL_HM_FORCE_DHW].value == 1);
+        if (available) lv_obj_remove_state(force_dhw_switch, LV_STATE_DISABLED);
+        else lv_obj_add_state(force_dhw_switch, LV_STATE_DISABLED);
+        lv_obj_set_style_opa(force_dhw_switch, available ? LV_OPA_COVER : LV_OPA_40, 0);
         show_switch(tank_control_switch, command.tank_control);
         set_text(tank_command_message, tank_control_save_failed ? "Cannot save setting; check storage and try again" : command.message);
     }
-    lv_obj_t *power_buttons[] = {home_power_buttons[0], home_power_buttons[1], cv_power_button, tank_power_button};
-    for (int i = 0; i < 4; ++i) if (power_buttons[i]) {
-        bool tank = i % 2 == 1;
-        bool on = tank ? command.tank_on : command.cv_on;
-        bool supported = tank || (field[PANEL_HM_MODE].value == 0 || field[PANEL_HM_MODE].value == 3 || field[PANEL_HM_MODE].value == 4);
-        bool enabled = command.available && command.functions_known && state.mqtt_status == PANEL_HM_LIVE &&
-            !command.cv_busy && supported && (tank || master.master);
-        uint32_t accent = tank ? WATER : HEAT;
-        lv_obj_set_style_bg_color(power_buttons[i], lv_color_hex(on ? tank ? 0x203D47 : 0x3C332E : CARD), 0);
-        lv_obj_set_style_border_color(power_buttons[i], lv_color_hex(on ? accent : BORDER), 0);
-        lv_obj_set_style_text_color(lv_obj_get_child(power_buttons[i], 0), lv_color_hex(on ? accent : MUTED), 0);
-        if (on) lv_obj_add_state(power_buttons[i], LV_STATE_CHECKED);
-        else lv_obj_remove_state(power_buttons[i], LV_STATE_CHECKED);
-        if (enabled) lv_obj_remove_state(power_buttons[i], LV_STATE_DISABLED);
-        else lv_obj_add_state(power_buttons[i], LV_STATE_DISABLED);
-        lv_obj_set_style_opa(power_buttons[i], enabled ? LV_OPA_COVER : LV_OPA_40, 0);
-    }
     if (cv_overlay) {
-        format_reading(text, sizeof(text), room_target, " °C", 1);
-        set_text(expanded_cv.target, text);
-        set_text(expanded_cv.subtitle, lv_label_get_text(thermostats[0].subtitle));
-        set_text(expanded_cv.status, lv_label_get_text(thermostats[0].status));
-        set_text(expanded_cv.current, lv_label_get_text(thermostats[0].current));
-        set_text(expanded_cv.reading, lv_label_get_text(thermostats[0].reading));
-        set_text(expanded_cv.unit, lv_label_get_text(thermostats[0].unit));
-        lv_arc_set_range(expanded_cv.arc, lv_arc_get_min_value(thermostats[0].arc), lv_arc_get_max_value(thermostats[0].arc));
-        lv_arc_set_value(expanded_cv.arc, lv_arc_get_value(thermostats[0].arc));
-        lv_obj_set_style_arc_opa(expanded_cv.arc, lv_obj_get_style_arc_opa(thermostats[0].arc, LV_PART_INDICATOR), LV_PART_INDICATOR);
         bool thermostat = panel_internal_thermostat(&state);
         bool curve_available = state.curve_correction.known && field[PANEL_HM_ZONE_SENSOR].known &&
             field[PANEL_HM_ZONE_SENSOR].value == 0;
@@ -1897,17 +2352,12 @@ static void refresh(lv_timer_t *timer)
         lv_obj_set_style_opa(curve_auto_switch, curve_available || room.curve_auto ? LV_OPA_COVER : LV_OPA_40, 0);
         set_text(cv_request_caption, thermostat ? "Panasonic room target" : "Curve shift");
         if (*command.message) set_text(cv_command_message, command.message);
-        const panel_hm_field_t control_fields[] = {PANEL_HM_MODE, PANEL_HM_HEATING_CONTROL,
-            PANEL_HM_POWERFUL, PANEL_HM_QUIET, PANEL_HM_ZONE_REQUEST};
-        for (unsigned i = 0; i < 5; ++i) {
+        const panel_hm_field_t control_fields[] = {PANEL_HM_POWERFUL, PANEL_HM_QUIET, PANEL_HM_ZONE_REQUEST};
+        for (unsigned i = 0; i < 3; ++i) {
             panel_hm_reading_t reading = field[control_fields[i]];
             if (!reading.known) snprintf(text, sizeof(text), "--");
-            else if (i == 0) snprintf(text, sizeof(text), "%s", !command.functions_known ? "--" :
-                command.cv_on ? "On" : reading.value == 0 || reading.value == 3 || reading.value == 4 ?
-                "Off" : "Other operating mode");
-            else if (i == 1) snprintf(text, sizeof(text), "%s", reading.value == 0 ? "Comfort" : "Efficiency");
-            else if (i == 2) snprintf(text, sizeof(text), reading.value == 0 ? "Off" : "%d min", (int)reading.value * 30);
-            else if (i == 3) snprintf(text, sizeof(text), reading.value == 0 ? "Off" : "Level %d", (int)reading.value);
+            else if (i == 0) snprintf(text, sizeof(text), reading.value == 0 ? "Off" : "%d min", (int)reading.value * 30);
+            else if (i == 1) snprintf(text, sizeof(text), reading.value == 0 ? "Off" : "Level %d", (int)reading.value);
             else if (thermostat) {
                 if (panel_room_setpoint_valid((int)reading.value))
                     snprintf(text, sizeof(text), "%.0f °C", (double)reading.value);
@@ -1989,14 +2439,14 @@ static void reset_screen(void)
     setup_active = checking_host = importing_broker = false;
 #endif
     if (refresh_timer) { lv_timer_delete(refresh_timer); refresh_timer = NULL; }
-    cv_overlay = cv_message = cv_command_message = NULL;
-    memset(&expanded_cv, 0, sizeof(expanded_cv));
+    schedule_overlay = cv_overlay = cv_message = cv_command_message = NULL;
+    detail_views[PANEL_PLAN_CV] = (thermostat_view_t){0};
     settings_overlay = NULL;
-    tank_overlay = tank_power_button = cv_power_button = tank_cycle = tank_pump_target = tank_threshold = tank_command_message = NULL;
+    tank_overlay = tank_cycle = tank_pump_target = tank_threshold = tank_command_message = NULL;
     tank_control_switch = NULL;
     tank_control_save_failed = false;
-    memset(&expanded_tank, 0, sizeof(expanded_tank));
-    memset(home_power_buttons, 0, sizeof(home_power_buttons));
+    detail_views[PANEL_PLAN_TANK] = (thermostat_view_t){0};
+    memset(home_cards, 0, sizeof(home_cards));
     mqtt_overlay = mqtt_mode = mqtt_address = mqtt_address_label = NULL;
     mqtt_message = mqtt_keyboard = mqtt_description = NULL;
     settings_icon = details_icon = panel_count = NULL;
@@ -2059,8 +2509,8 @@ void panel_gui_start(void)
     fault_label = label(screen, "", 32, 104, small_font(), 0xF18B86);
     compressor_label = label(screen, "Compressor -- Hz", 32, 130, small_font(), MUTED);
     power_label = label(screen, "In -- W / Out -- W", 370, 130, small_font(), MUTED);
-    thermostat(screen, 32, 178, false, &thermostats[0]);
-    thermostat(screen, 370, 178, true, &thermostats[1]);
+    thermostat(screen, 32, 178, PANEL_PLAN_CV, true);
+    thermostat(screen, 370, 178, PANEL_PLAN_TANK, true);
 
     lv_obj_t *readings = box(screen, 32, 542, 656, 82, CARD, 20);
     const char *names[] = {"OUTDOOR", "WATER FLOW", "COP"};

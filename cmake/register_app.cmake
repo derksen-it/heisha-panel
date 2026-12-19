@@ -5,7 +5,7 @@ set(heisha_sources "${heisha_main}/main.c" "${heisha_main}/panel_wifi.c" "${heis
 list(APPEND heisha_sources "${heisha_main}/panel_control.c" "${heisha_main}/panel_master.c")
 list(APPEND heisha_sources "${heisha_main}/panel_mqtt_service.c" "${heisha_main}/panel_mqtt_client_esp.c")
 set(heisha_requires esp_wifi esp_netif esp_event esp_timer nvs_flash esp_system esp_hw_support mosquitto pthread)
-list(APPEND heisha_sources "${heisha_main}/panel_settings.c" "${heisha_main}/panel_settings_esp.c")
+list(APPEND heisha_sources "${heisha_main}/panel_settings.c" "${heisha_main}/panel_schedule.c" "${heisha_main}/panel_settings_esp.c")
 list(APPEND heisha_requires esp_http_client mqtt)
 list(APPEND heisha_sources "${heisha_main}/panel_switchbot.c" "${heisha_main}/panel_ble.c")
 list(APPEND heisha_requires bt)

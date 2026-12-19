@@ -64,7 +64,7 @@ with tempfile.TemporaryDirectory(prefix="heisha-live-gui-") as temporary:
                     arguments.append(str(Path(os.environ["HEISHA_TEST_SCREENSHOTS"]) / f"details-{size}.bmp"))
                     wifi_screenshot = str(Path(os.environ["HEISHA_TEST_SCREENSHOTS"]) / f"wifi-{size}.bmp")
                     settings_screenshot = str(Path(os.environ["HEISHA_TEST_SCREENSHOTS"]) / f"settings-{size}.bmp")
-                subprocess.run(arguments, check=True, timeout=45,
+                subprocess.run(arguments, check=True, timeout=75,
                                env=dict(os.environ, SDL_VIDEODRIVER="dummy", SDL_RENDER_DRIVER="software",
                                         HEISHA_TEST_HEISHAMON_HOST=f"127.0.0.1:{server.server_port}",
                                         HEISHA_WIFI_SCREENSHOT=wifi_screenshot,

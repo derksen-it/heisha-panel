@@ -1,4 +1,6 @@
 // Shared thermostat interface, MQTT and OTA on both firmware profiles.
+#include <stdlib.h>
+#include <time.h>
 #include "panel_psram.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -29,6 +31,8 @@ void app_main(void)
                                    (uint64_t)CONFIG_HEISHA_HEISHAMON_STALE_SECONDS * 1000)) {
         ESP_LOGE("main", "Invalid HeishaMon settings; using default prefix and expiry");
     }
+    setenv("TZ", "CET-1CEST,M3.5.0/2,M10.5.0/3", 1);
+    tzset();
     panel_settings_init();
 #ifdef CONFIG_HEISHA_S3_EXTERNAL_STACKS
     bsp_display_cfg_t display = {.lvgl_port_cfg = ESP_LVGL_PORT_INIT_CONFIG()};

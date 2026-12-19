@@ -22,7 +22,7 @@ typedef enum {
     PANEL_HM_WATER_PRESSURE, PANEL_HM_CONTROLLER_TEMP,
     PANEL_HM_HEATING_MODE, PANEL_HM_ZONE_REQUEST,
     PANEL_HM_ZONE_SENSOR,
-    PANEL_HM_HEATING_CONTROL, PANEL_HM_QUIET, PANEL_HM_POWERFUL, PANEL_HM_TANK_DELTA,
+    PANEL_HM_HEATING_CONTROL, PANEL_HM_QUIET, PANEL_HM_POWERFUL, PANEL_HM_TANK_DELTA, PANEL_HM_FORCE_DHW,
     PANEL_HM_FIELD_COUNT,
 } panel_hm_field_t;
 
@@ -152,6 +152,7 @@ bool panel_target_select(const char *topic);
 bool panel_room_topic_visible(const panel_room_snapshot_t *view, size_t index, uint64_t now);
 void panel_target_snapshot(panel_room_snapshot_t *snapshot);
 void panel_target_local(int tenths);
+void panel_target_apply(int tenths, bool live_edit);
 void panel_target_restore_shared(int tenths);
 void panel_target_receive_local(int tenths, bool replay);
 /* Keep the latest edit pending until the transport accepts it. Only the master seeds. */
@@ -207,6 +208,8 @@ typedef struct { bool known; int value; uint64_t revision; } panel_tank_goal_t;
 void panel_tank_goal_snapshot(panel_tank_goal_t *goal);
 void panel_tank_goal_restore(int value, bool known);
 bool panel_tank_goal_set(int value);
+bool panel_tank_goal_schedule(int value);
+void panel_tank_goal_cancel_schedule(void);
 bool panel_tank_goal_topic(char *topic, size_t capacity);
 bool panel_tank_goal_publication(int *value, uint64_t *revision);
 void panel_tank_goal_published(uint64_t revision);

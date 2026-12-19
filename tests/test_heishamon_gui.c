@@ -9,6 +9,7 @@
 #include "panel_heishamon.h"
 #include "panel_time.h"
 #include "panel_settings.h"
+#include "panel_schedule.h"
 #include "panel_control.h"
 #include "panel_wifi_setup.h"
 static uint32_t typing_time;
@@ -128,6 +129,25 @@ static lv_obj_t *assert_power_in_reading_card(lv_obj_t *root)
     return button;
 }
 
+static void assert_matching_cards(lv_obj_t *home, lv_obj_t *detail)
+{
+    assert(lv_obj_get_class(home) == lv_obj_get_class(detail));
+    assert(lv_obj_get_width(home) == lv_obj_get_width(detail));
+    assert(lv_obj_get_height(home) == lv_obj_get_height(detail));
+    assert(lv_obj_has_state(home, LV_STATE_DISABLED) == lv_obj_has_state(detail, LV_STATE_DISABLED));
+    assert(lv_obj_has_state(home, LV_STATE_CHECKED) == lv_obj_has_state(detail, LV_STATE_CHECKED));
+    if (lv_obj_check_type(home, &lv_label_class))
+        assert(!strcmp(lv_label_get_text(home), lv_label_get_text(detail)));
+    if (lv_obj_check_type(home, &lv_arc_class))
+        assert(lv_arc_get_value(home) == lv_arc_get_value(detail));
+    assert(lv_obj_get_child_count(home) == lv_obj_get_child_count(detail));
+    for (uint32_t i = 0; i < lv_obj_get_child_count(home); ++i) {
+        lv_obj_t *a = lv_obj_get_child(home, i), *b = lv_obj_get_child(detail, i);
+        assert(lv_obj_get_x(a) == lv_obj_get_x(b) && lv_obj_get_y(a) == lv_obj_get_y(b));
+        assert_matching_cards(a, b);
+    }
+}
+
 static void assert_target_between_buttons(lv_obj_t *card, const char *value)
 {
     lv_obj_t *minus = find_text(card, "-"), *plus = find_text(card, "+"), *target = find_text(card, value);
@@ -187,6 +207,21 @@ static void refresh(void)
     SDL_Delay(1050);
     lv_timer_handler();
 }
+// Every slot matches the current target. The preview must still show all three rows.
+static void assert_repeated_targets(lv_obj_t *page, lv_obj_t *home, const char *temperature)
+{
+    lv_obj_t *summary = lv_obj_get_parent(find_text(page, "Schedules"));
+    unsigned matches = 0;
+    for (uint32_t i = 0; i < lv_obj_get_child_count(summary); ++i) {
+        lv_obj_t *child = lv_obj_get_child(summary, i);
+        if (lv_obj_check_type(child, &lv_label_class) && !strcmp(lv_label_get_text(child), temperature)) ++matches;
+    }
+    assert(matches == 3 && find_text(summary, "07:00") && find_text(summary, "08:00"));
+    assert(strstr(lv_label_get_text(lv_obj_get_child(home, -1)), temperature));
+    lv_obj_update_layout(page);
+    assert_matching_cards(home, lv_obj_get_parent(find_type(page, &lv_arc_class)));
+}
+
 static void screenshot(lv_display_t *display, const char *path)
 {
     int size = lv_display_get_horizontal_resolution(display);
@@ -386,6 +421,7 @@ int main(int argc, char **argv)
     panel_gui_start();
     assert(!find_text(screen, "Wi-Fi"));
     lv_obj_t *initial_tank = lv_obj_get_parent(find_text(screen, "TANK"));
+    assert(!find_text(initial_tank, "Hot water"));
     assert(find_text(initial_tank, "55.0 °C"));
     assert_target_between_buttons(initial_tank, "55.0 °C");
     tap_button(pointer, lv_obj_get_parent(find_text(initial_tank, "+")));
@@ -482,9 +518,6 @@ int main(int argc, char **argv)
         lv_obj_scroll_to_view(find_text(screen, "Curve correction"), LV_ANIM_OFF);
         char path[512];
         snprintf(path, sizeof(path), "%s.installation.bmp", argv[2]);
-        screenshot(display, path);
-        lv_obj_scroll_to_view(find_text(screen, "19.0 °C"), LV_ANIM_OFF);
-        snprintf(path, sizeof(path), "%s.offsets.bmp", argv[2]);
         screenshot(display, path);
     }
     lv_obj_send_event(lv_obj_get_parent(find_text(screen, "Back")), LV_EVENT_CLICKED, NULL);
@@ -729,8 +762,10 @@ int main(int argc, char **argv)
     assert_back_position(expanded, size);
     assert_power_in_reading_card(expanded);
     assert(!find_text(expanded, "TANK"));
-    assert(find_text(expanded, "Room temperature"));
+    assert(!find_text(expanded, "Room temperature"));
     lv_obj_t *small_cv = lv_obj_get_parent(find_text(screen, "CV"));
+    assert(!find_text(small_cv, "Room temperature"));
+    assert_matching_cards(small_cv, lv_obj_get_parent(find_text(expanded, "CV")));
     assert_target_between_buttons(small_cv, "20.0 °C");
     assert_target_between_buttons(expanded, "20.0 °C");
     lv_obj_t *small_arc = find_type(small_cv, &lv_arc_class);
@@ -738,7 +773,7 @@ int main(int argc, char **argv)
     assert(small_arc && large_arc);
     assert(find_text(expanded, "Comfort") && find_text(expanded, "Efficiency"));
     assert(find_text(expanded, "Powerful") && find_text(expanded, "Quiet"));
-    assert(find_text(expanded, "Curve shift") && find_text(expanded, "Space heating"));
+    assert(find_text(expanded, "Curve shift") && find_text(expanded, "Schedules"));
     lv_obj_update_layout(expanded);
     lv_area_t expanded_bounds;
     lv_obj_get_coords(expanded, &expanded_bounds);
@@ -904,19 +939,105 @@ int main(int argc, char **argv)
     assert(!find_text(screen, "Room target"));
     click_text(screen, "CV");
     expanded = lv_obj_get_child(screen, lv_obj_get_child_count(screen) - 1);
-    assert(find_text(expanded, "Space heating"));
-    lv_obj_t *heating_card = lv_obj_get_parent(find_text(expanded, "Space heating"));
-    assert(!find_type(heating_card, &lv_switch_class));
+    assert(!find_text(expanded, "Space heating"));
+    assert(find_text(expanded, "Heating control") && find_text(expanded, "Set up a week"));
+    tap_button(pointer, lv_obj_get_parent(find_text(expanded, "Schedules")));
+    lv_obj_t *plan = lv_obj_get_child(expanded, lv_obj_get_child_count(expanded)-1);
+    assert(find_text(plan, "+ Add time"));
+    click_text(plan, "Mon");
+    click_text(plan, "+ Add time");
+    assert(find_text(plan, "07") && find_text(plan, "00"));
+    click_text(plan, "Room target");
+    click_text(plan, "Save");
+    assert(find_text(plan, "Check at least one setting"));
+    click_text(plan, "Room target");
+    click_text(plan, "30 min");
+    assert(lv_obj_has_state(lv_obj_get_parent(find_text(plan, "1")), LV_STATE_DISABLED));
+    click_text(plan, "Comfort");
+    click_text(plan, "- 0.5");
+    assert(find_text(plan, "18.5 °C"));
+    click_text(plan, "+ 0.5");
+    click_text(plan, "+ 0.5");
+    assert(find_text(plan, "19.5 °C"));
+    if (settings_screenshot && *settings_screenshot) {
+        char path[512]; snprintf(path, sizeof(path), "%s.edit.bmp", settings_screenshot);
+        screenshot(display, path);
+    }
+    click_text(plan, "- 0.5");
+    click_text(plan, "Save");
+    assert(find_text(plan, "07:00"));
+    click_text(plan, "+ Add time");
+    click_text(plan, "-");
+    click_text(plan, "Save");
+    assert(find_text(plan, "This time already exists"));
+    click_text(plan, "+");
+    click_text(plan, "Save");
+    click_text(plan, "Copy day");
+    click_text(plan, "All days");
+    click_text(plan, "Copy & replace");
+    click_text(plan, "Sun");
+    click_text(plan, "07:00");
+    click_text(plan, "Save");
+    assert(find_text(plan, "Only this one") && find_text(plan, "All copies"));
+    click_text(plan, "All copies");
+    assert(find_text(plan, "08:00"));
+    assert(find_text(lv_obj_get_parent(find_text(plan, "07:00")), "Mon Tue Wed Thu Fri Sat Sun"));
+    click_text(plan, "08:00");
+    click_text(plan, "Delete");
+    click_text(plan, "Delete");
+    assert(!find_text(plan, "08:00"));
+    click_text(plan, "07:00");
+    click_text(plan, "+ 0.5");
+    click_text(plan, "Save");
+    assert(find_text(plan, "Only this one") && find_text(plan, "All copies"));
+    if (settings_screenshot && *settings_screenshot) {
+        char path[512]; snprintf(path, sizeof(path), "%s.copies.bmp", settings_screenshot);
+        screenshot(display, path);
+    }
+    click_text(plan, "Back");
+    assert(find_text(plan, "19.5 °C"));
+    click_text(plan, "Save");
+    click_text(plan, "Only this one");
+    assert(!find_text(plan, "Mon Tue Wed Thu Fri Sat Sun"));
+    click_text(plan, "07:00");
+    click_text(plan, "- 0.5");
+    click_text(plan, "Save");
+    assert(find_text(plan, "07:00") && !find_text(plan, "All copies"));
+    click_text(plan, "Mon");
+    click_text(plan, "07:00");
+    click_text(plan, "+ 0.5");
+    click_text(plan, "Save");
+    click_text(plan, "All copies");
+    panel_schedule_t linked;
+    panel_settings_schedule(PANEL_PLAN_CV, &linked);
+    assert(find_text(lv_obj_get_parent(find_text(plan, "07:00")), "Mon Tue Wed Thu Fri Sat"));
+    assert(linked.days[5].slots[0].options == 0x201);
+    assert(linked.days[5].slots[0].tenths == 195 && linked.days[6].slots[0].tenths == 190);
+    click_text(plan, "07:00");
+    click_text(plan, "- 0.5");
+    click_text(plan, "Save");
+    click_text(plan, "All copies");
+    tap_button(pointer, find_type(plan, &lv_switch_class));
+    panel_schedule_t week;
+    panel_settings_schedule(PANEL_PLAN_CV, &week);
+    assert(week.enabled && week.days[6].count == 1 && week.days[0].count == 2);
+    if (settings_screenshot && *settings_screenshot) {
+        char path[512]; snprintf(path, sizeof(path), "%s.schedule.bmp", settings_screenshot);
+        screenshot(display, path);
+    }
+    click_text(plan, "Back");
+    refresh();
+    assert_repeated_targets(expanded, lv_obj_get_parent(find_text(screen, "CV")), "19.0 °C");
     lv_obj_t *cv_power = assert_power_in_reading_card(expanded);
     assert(cv_power && !lv_obj_has_state(cv_power, LV_STATE_DISABLED));
     // A Heat-only stop changes power while the operating mode stays Heat.
     receive("main/Operating_Mode_State", "0");
     receive("main/Heatpump_State", "0");
     refresh();
-    assert(find_text(heating_card, "Off") && !lv_obj_has_state(cv_power, LV_STATE_CHECKED));
+    assert(!lv_obj_has_state(cv_power, LV_STATE_CHECKED));
     receive("main/Heatpump_State", "1");
     refresh();
-    assert(find_text(heating_card, "On") && lv_obj_has_state(cv_power, LV_STATE_CHECKED));
+    assert(lv_obj_has_state(cv_power, LV_STATE_CHECKED));
     receive("main/Operating_Mode_State", "4");
     refresh();
     assert(!lv_obj_has_state(lv_obj_get_parent(find_text(expanded, "+")), LV_STATE_DISABLED));
@@ -971,7 +1092,25 @@ int main(int argc, char **argv)
     assert(lv_obj_has_state(cv_power, LV_STATE_DISABLED));
     assert(!lv_obj_has_state(lv_obj_get_parent(find_text(expanded, "+1 K")), LV_STATE_DISABLED));
     click_text(expanded, "Back");
+    lv_obj_t *home_cv = lv_obj_get_parent(find_text(screen, "CV"));
+    lv_obj_t *next_change = lv_obj_get_child(home_cv, -1);
+    assert(strstr(lv_label_get_text(next_change), LV_SYMBOL_RIGHT "  19.0 °C"));
+    lv_obj_update_layout(home_cv);
+    lv_area_t change_rect, plus_rect, card_rect;
+    lv_obj_get_coords(next_change, &change_rect);
+    lv_obj_get_coords(lv_obj_get_parent(find_text(home_cv, "+")), &plus_rect);
+    lv_obj_get_coords(home_cv, &card_rect);
+    assert(change_rect.y1 > plus_rect.y2 && change_rect.y2 < card_rect.y2);
+    if (settings_screenshot && *settings_screenshot) {
+        char path[512]; snprintf(path, sizeof(path), "%s.next.bmp", settings_screenshot);
+        screenshot(display, path);
+    }
+    week.enabled = false;
+    assert(panel_settings_save_schedule(PANEL_PLAN_CV, &week));
+    refresh();
+    assert(!strcmp(lv_label_get_text(next_change), "Schedules paused"));
     lv_obj_t *tank_card = lv_obj_get_parent(find_text(screen, "TANK"));
+    assert(!*lv_label_get_text(lv_obj_get_child(tank_card, -1)));
     assert(find_text(tank_card, "+") && find_text(tank_card, "-"));
     assert(!lv_obj_has_state(lv_obj_get_parent(find_text(tank_card, "+")), LV_STATE_DISABLED));
     receive("main/DHW_Target_Temp", "48");
@@ -1004,8 +1143,74 @@ int main(int argc, char **argv)
     panel_control_broker_stopped(); panel_control_broker_tick();
     click_text(screen, "TANK");
     lv_obj_t *tank_page = lv_obj_get_child(screen, lv_obj_get_child_count(screen) - 1);
+    assert(find_text(tank_page, "Force DHW"));
+    receive("main/Force_DHW_State", "0");
+    refresh();
     assert(find_text(tank_page, "Tank control") && find_text(tank_page, "Pump target"));
     assert_back_position(tank_page, size);
+    assert(!find_text(tank_page, "Hot water"));
+    assert_matching_cards(tank_card, lv_obj_get_parent(find_text(tank_page, "TANK")));
+    assert(find_text(tank_page, "Set up a week"));
+    tap_button(pointer, lv_obj_get_parent(find_text(tank_page, "Schedules")));
+    plan = lv_obj_get_child(tank_page, -1);
+    assert(find_text(plan, "TANK schedules"));
+    click_text(plan, "Mon");
+    click_text(plan, "+ Add time");
+    assert(!find_text(plan, "Off") && !find_text(plan, "On"));
+    click_text(plan, "Force DHW");
+    click_text(plan, "Force DHW");
+    click_text(plan, "Tank target");
+    click_text(plan, "Save");
+    assert(find_text(plan, "Check at least one setting"));
+    click_text(plan, "Tank target");
+    click_text(plan, "Force DHW");
+    if (settings_screenshot && *settings_screenshot) {
+        char path[512]; snprintf(path, sizeof(path), "%s.force.bmp", settings_screenshot);
+        screenshot(display, path);
+    }
+    assert(find_text(plan, "Tank target") && find_text(plan, "49 °C"));
+    click_text(plan, "- 1");
+    assert(find_text(plan, "48 °C"));
+    click_text(plan, "+ 1");
+    click_text(plan, "+ 1");
+    assert(find_text(plan, "50 °C"));
+    click_text(plan, "- 1");
+    click_text(plan, "Save");
+    click_text(plan, "+ Add time");
+    click_text(plan, "Save");
+    click_text(plan, "Copy day");
+    click_text(plan, "All days");
+    click_text(plan, "Copy & replace");
+    click_text(plan, "07:00");
+    click_text(plan, "+ 1");
+    click_text(plan, "Save");
+    assert(find_text(plan, "Only this one") && find_text(plan, "All copies"));
+    click_text(plan, "Back");
+    click_text(plan, "Back");
+    tap_button(pointer, find_type(plan, &lv_switch_class));
+    panel_settings_schedule(PANEL_PLAN_TANK, &week);
+    assert(find_text(lv_obj_get_parent(find_text(plan, "07:00")), "Mon Tue Wed Thu Fri Sat Sun"));
+    assert(week.days[6].slots[0].options == PLAN_ON);
+    assert(week.enabled && week.days[6].count == 2 && week.days[6].slots[0].tenths == 490);
+    panel_settings_schedule(PANEL_PLAN_CV, &week);
+    assert(!week.enabled && week.days[6].count == 1 && week.days[6].slots[0].tenths == 190);
+    if (settings_screenshot && *settings_screenshot) {
+        char path[512]; snprintf(path, sizeof(path), "%s.tank-week.bmp", settings_screenshot);
+        screenshot(display, path);
+    }
+    click_text(plan, "07:00");
+    click_text(plan, "Save");
+    assert(find_text(plan, "Only this one") && find_text(plan, "All copies"));
+    click_text(plan, "Only this one");
+    panel_settings_schedule(PANEL_PLAN_TANK, &week);
+    assert(!week.days[0].slots[0].group && week.days[0].slots[0].tenths == 490);
+    assert(week.days[0].slots[0].options == PLAN_ON);
+    assert(panel_schedule_group_days(&week, week.days[1].slots[0].group) == 126);
+    assert(panel_schedule_group_days(&week, week.days[0].slots[1].group) == 127);
+    click_text(plan, "Back");
+    refresh();
+    assert_repeated_targets(tank_page, tank_card, "49 °C");
+    assert(!strcmp(lv_label_get_text(next_change), "Schedules paused"));
     lv_obj_t *tank_power = assert_power_in_reading_card(tank_page);
     assert(find_text(tank_page, "49.0 °C"));
     assert_target_between_buttons(tank_page, "49.0 °C");
@@ -1038,6 +1243,23 @@ int main(int argc, char **argv)
     panel_control_broker_stopped();
     tap_button(pointer, lv_obj_get_parent(find_text(tank_page, "Back")));
     assert(!find_text(screen, "Tank control"));
+    if (settings_screenshot && *settings_screenshot) {
+        char path[512]; snprintf(path, sizeof(path), "%s.tank-home.bmp", settings_screenshot);
+        screenshot(display, path);
+    }
+    panel_settings_schedule(PANEL_PLAN_TANK, &week);
+    week.enabled = false;
+    assert(panel_settings_save_schedule(PANEL_PLAN_TANK, &week));
+    refresh();
+    assert(find_text(home_cv, "Schedules paused") && find_text(tank_card, "Schedules paused"));
+    if (settings_screenshot && *settings_screenshot) {
+        char path[512]; snprintf(path, sizeof(path), "%s.paused.bmp", settings_screenshot);
+        screenshot(display, path);
+    }
+    week.enabled = true;
+    assert(panel_settings_save_schedule(PANEL_PLAN_TANK, &week));
+    refresh();
+    assert(!find_text(tank_card, "Schedules paused") && find_text(home_cv, "Schedules paused"));
     click_text(screen, LV_SYMBOL_SETTINGS);
     click_text(screen, "MQTT");
     lv_obj_t *mqtt_page = lv_obj_get_parent(find_text(screen, "MQTT settings"));

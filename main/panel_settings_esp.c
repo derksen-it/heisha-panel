@@ -79,6 +79,14 @@ bool panel_settings_powerful_start_on_save(const char *value) { return storage_s
 bool panel_settings_powerful_stop_on_load(char *value, size_t capacity) { return storage_load(value, capacity, "pwr_stop_on"); }
 bool panel_settings_powerful_stop_on_save(const char *value) { return storage_save(value, "pwr_stop_on"); }
 
+bool panel_settings_schedule_load(char *value, size_t capacity) { return storage_load(value, capacity, "schedule"); }
+bool panel_settings_schedule_save(const char *value) { return storage_save(value, "schedule"); }
+bool panel_settings_schedule_slot_load(char *value, size_t capacity) { return storage_load(value, capacity, "schedule_slot"); }
+bool panel_settings_schedule_slot_save(const char *value) { return storage_save(value, "schedule_slot"); }
+bool panel_settings_tank_schedule_load(char *value, size_t capacity) { return storage_load(value, capacity, "tank_schedule"); }
+bool panel_settings_tank_schedule_save(const char *value) { return storage_save(value, "tank_schedule"); }
+bool panel_settings_tank_slot_load(char *value, size_t capacity) { return storage_load(value, capacity, "tank_slot"); }
+bool panel_settings_tank_slot_save(const char *value) { return storage_save(value, "tank_slot"); }
 bool panel_settings_curve_auto_load(char *value, size_t capacity) { return storage_load(value, capacity, "curve_auto"); }
 bool panel_settings_curve_auto_save(const char *value) { return storage_save(value, "curve_auto"); }
 

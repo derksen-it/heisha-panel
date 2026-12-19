@@ -1,11 +1,12 @@
 #pragma once
 #include <stdbool.h>
 #include "panel_heishamon.h"
+#include "panel_schedule.h"
 
 /* Current request only; never retained, retried or persisted. */
 typedef enum {
     PANEL_CV_COMFORT, PANEL_CV_EFFICIENCY, PANEL_CV_QUIET, PANEL_CV_POWERFUL,
-    PANEL_CV_SHIFT, PANEL_CV_HEATING, PANEL_CV_TANK_TARGET, PANEL_CV_POWER,
+    PANEL_CV_SHIFT, PANEL_CV_HEATING, PANEL_CV_TANK_TARGET, PANEL_CV_POWER, PANEL_CV_FORCE_DHW,
 } panel_cv_action_t;
 typedef struct {
     bool available, busy, cv_busy, curve_pending, tank_control;
@@ -30,6 +31,8 @@ bool panel_control_adjust_curve(int step);
 void panel_control_snapshot(panel_cv_command_snapshot_t *snapshot);
 /* Serialized MQTT worker hooks, shared by internal broker and external client. */
 void panel_control_broker_tick(void);
+// The MQTT worker installs live actions. Zero cancels unsent actions for this plan.
+void panel_control_schedule(panel_schedule_kind_t kind, uint16_t options);
 /* Called by the master worker without the master mutex. */
 bool panel_control_validate_cv_switch(const panel_hm_snapshot_t *view);
 void panel_control_cv_sent(uint64_t deadline, uint64_t session);

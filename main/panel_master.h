@@ -10,6 +10,10 @@ typedef struct {
     char self[33], owner[33];
 } panel_master_snapshot_t;
 
+#ifdef PANEL_DESKTOP
+/* Process-local startup option. Set before the MQTT worker starts. */
+void panel_master_require_solo(void);
+#endif
 /* One boot identity; reconnecting never creates a new startup claim. */
 bool panel_master_init(void);
 /* A deliberate broker/mode change is a new join; reconnects are not. */

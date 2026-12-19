@@ -58,11 +58,11 @@ class DesktopBrokerTest(unittest.TestCase):
                 self.process.wait()
                 raise AssertionError("Desktop broker did not shut down within five seconds")
 
-    def start(self, profile):
+    def start(self, profile, *options):
         if self.external:
             return
         self.process = subprocess.Popen(
-            [str(BINARY), profile], cwd=ROOT, stdout=self.log, stderr=self.log,
+            [str(BINARY), profile, *options], cwd=ROOT, stdout=self.log, stderr=self.log,
             env=self.env,
         )
         deadline = time.monotonic() + 5
@@ -138,6 +138,45 @@ class DesktopBrokerTest(unittest.TestCase):
 
     def test_s3_window(self):
         self.exercise("--s3")
+
+    def test_no_master_yields_and_recovers_when_alone(self):
+        self.start("--s3", "--no-master", "--prefix", self.prefix)
+        root = f"heisha_panel/{self.prefix}/"
+        owners = self.subscribe(root + "cv_master")
+        panel = self.subscribe(root + "presence").get(timeout=4).payload
+        with self.assertRaises(queue.Empty):
+            owners.get(timeout=2)
+        self.assertEqual(owners.get(timeout=9).payload, b"online " + panel)
+        peer, _, _ = self.client()
+        peer.publish(root + "presence", "a" * 32, qos=1).wait_for_publish(3)
+        self.assertEqual(owners.get(timeout=4).payload, b"offline " + panel)
+        self.assertEqual(owners.get(timeout=10).payload, b"online " + panel)
+
+    def test_no_master_preserves_existing_owner(self):
+        self.start("--p4", "--prefix", self.prefix)
+        root = f"heisha_panel/{self.prefix}/"
+        owners = self.subscribe(root + "cv_master")
+        owner = owners.get(timeout=5).payload
+        self.assertTrue(owner.startswith(b"online "))
+        presence = self.subscribe(root + "presence")
+        path = Path(self.env["HEISHA_SETTINGS_FILE"]).with_name("follower.conf")
+        Path(str(path) + ".mqtt").write_text("heisha-settings-v1\nmqtt=external 127.0.0.1:1884\n")
+        with subprocess.Popen(
+            [str(BINARY), "--s3", "--no-master", "--prefix", self.prefix], cwd=ROOT,
+            stdout=self.log, stderr=self.log, env=dict(self.env, HEISHA_SETTINGS_FILE=str(path)),
+        ) as follower:
+            try:
+                panels = set()
+                deadline = time.monotonic() + 6
+                while len(panels) < 2 and time.monotonic() < deadline:
+                    self.assertIsNone(follower.poll(), self.logs())
+                    panels.add(presence.get(timeout=3).payload)
+                self.assertEqual(len(panels), 2)
+                self.assertIn(owner[7:], panels)
+                for _ in range(5):
+                    self.assertEqual(owners.get(timeout=4).payload, owner)
+            finally:
+                follower.terminate()
 
     def test_occupied_port_keeps_gui_alive(self):
         with socket.socket() as occupied:

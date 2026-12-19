@@ -21,6 +21,7 @@ HARNESS = r'''
 #define _POSIX_C_SOURCE 200809L
 #include "panel_mqtt_service.h"
 #include "panel_settings.h"
+#include "panel_schedule.h"
 #include "panel_heishamon.h"
 #include "panel_control.h"
 #include "panel_master.h"
@@ -37,7 +38,7 @@ int main(void) {
     if (!panel_settings_start()) return 3;
     pthread_t thread;
     if (pthread_create(&thread, NULL, run, NULL)) return 2;
-    char line[256];
+    char line[PANEL_SCHEDULE_SIZE + 32];
     while (fgets(line, sizeof(line), stdin)) {
         line[strcspn(line, "\n")] = 0;
         if (!strcmp(line, "quit")) break;
@@ -61,6 +62,11 @@ int main(void) {
         if (sscanf(line, "start_on %d", &value) == 1) ok = panel_settings_save_powerful_enabled(false, value != 0);
         if (sscanf(line, "stop_on %d", &value) == 1) ok = panel_settings_save_powerful_enabled(true, value != 0);
         if (sscanf(line, "cutoff %d", &value) == 1) ok = panel_settings_save_powerful_stop(value);
+        if (!strncmp(line, "schedule ", 9) || !strncmp(line, "tank_schedule ", 14)) {
+            panel_schedule_t week;
+            panel_schedule_kind_t kind = line[0] == 't' ? PANEL_PLAN_TANK : PANEL_PLAN_CV;
+            ok = panel_schedule_decode(kind, strchr(line, ' ') + 1, &week) && panel_settings_save_schedule(kind, &week);
+        }
         if (!strncmp(line, "up ", 3)) ok = panel_settings_save_cv_step(true, line + 3);
         if (!strncmp(line, "down ", 5)) ok = panel_settings_save_cv_step(false, line + 5);
         if (sscanf(line, "boost %d", &value) == 1) ok = panel_settings_save_powerful_threshold(value);
@@ -460,6 +466,56 @@ class ServiceTests(unittest.TestCase):
         service = self.start_service()
         self.until(lambda: self.command(service)["master"] and "heishamon=\n" in self.path.read_text())
         self.assertNotIn("GET http://127.0.0.1:1/", self.service_logs[service.pid].read_text())
+
+    def test_tank_schedule_fallback_follower_and_takeover(self):
+        self.check_week_schedule(tank=True)
+
+    def test_schedule_fallback_follower_and_takeover(self):
+        self.check_week_schedule(tank=False)
+
+    def check_week_schedule(self, tank):
+        port = self.start_broker()
+        root = "heisha_panel/service_test/"
+        key = "tank_schedule" if tank else "schedule"
+        suffix = ".conf.tank-schedule" if tank else ".conf.schedule"
+        field = "tank_ui" if tank else "target"
+        temperature = 52 if tank else 19.5
+        manual = 47 if tank else 21.7
+        observer, events = self.connect(port, root+key)
+        config = f"heisha-settings-v1\nmqtt=external 127.0.0.1:{port}\n"
+        def settings(name, initial):
+            self.path = self.path.with_name(name + ".conf")
+            self.path.with_suffix(".conf.mqtt").write_text(config)
+            path = self.path.with_suffix(suffix)
+            path.write_text(f"heisha-settings-v1\n{key}={initial}\n")
+            return path
+        fallback = "0" + ("|0000500-000" if tank else "|0000190-000") * 7
+        observer.publish(root+key, "1|0700525-000||||||" if tank else "1|2460195-000||||||", retain=True, qos=1).wait_for_publish(3)
+        events.get(timeout=3)
+        one = settings("one", fallback)
+        first = self.start_service()
+        self.assertEqual(events.get(timeout=6).payload.decode(), fallback)
+        two = settings("two", "0|||||||")
+        second = self.start_service()
+        self.until(lambda: self.command(second)["master"] and not self.command(first)["master"])
+        self.until(lambda: fallback in two.read_text())
+        # Leave the next hour free so a real clock boundary cannot end the manual override.
+        hours = sorted((time.localtime().tm_hour + i) % 24 for i in range(2, 10))
+        options = "002" if tank else "211"
+        full = "1" + ("|" + "".join(f"{h:02d}00{int(temperature*10)}{chr(65+i)}{options}" for i, h in enumerate(hours))) * 7
+        self.assertTrue(self.command(first, key + " " + full)["ok"])
+        self.assertEqual(events.get(timeout=4).payload.decode(), full)
+        self.until(lambda: self.command(second)[field] == temperature and self.command(first)[field] == temperature)
+        self.until(lambda: full in one.read_text() and full in two.read_text())
+        self.assertTrue(self.command(first, "tank_goal 47" if tank else "target 217")["ok"])
+        self.until(lambda: self.command(second)[field] == manual)
+        third_path = settings("three", fallback)
+        third = self.start_service(self.external_binary)
+        self.until(lambda: self.command(third)["master"] and self.command(third)[field] == manual)
+        self.until(lambda: full in third_path.read_text())
+        time.sleep(2.3)
+        self.assertEqual(self.command(third)[field], manual)
+        self.assertTrue(events.empty(), "Adopting a retained schedule must not echo it")
 
     def test_preference_fallback_and_follower_edits(self):
         port = self.start_broker()

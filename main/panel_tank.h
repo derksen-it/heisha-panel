@@ -15,11 +15,15 @@ static inline bool panel_tank_on(const panel_hm_snapshot_t *view)
            fields[PANEL_HM_POWER_STATE].known && fields[PANEL_HM_POWER_STATE].value == 1;
 }
 
-/* Check both when scheduling an autonomous target and at actual dispatch. */
-static inline bool panel_tank_write_allowed(const panel_hm_snapshot_t *view)
+static inline bool panel_force_dhw_allowed(const panel_hm_snapshot_t *view)
 {
     return view->mqtt_status == PANEL_HM_LIVE && panel_tank_on(view) &&
-           view->fields[PANEL_HM_TANK_TARGET].known &&
            view->fields[PANEL_HM_DEFROST].known && view->fields[PANEL_HM_DEFROST].value == 0 &&
            (!view->error_known || !strcmp(view->error, "No error"));
+}
+
+/* Autonomous target changes also require a known pump setpoint. */
+static inline bool panel_tank_write_allowed(const panel_hm_snapshot_t *view)
+{
+    return panel_force_dhw_allowed(view) && view->fields[PANEL_HM_TANK_TARGET].known;
 }

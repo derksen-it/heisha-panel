@@ -42,6 +42,69 @@ If you see **Panasonic room target**, the heat pump is using its internal
 thermostat. That reading is read-only. Changing the panel target leaves the
 Panasonic thermostat setting unchanged.
 
+## Weekly room schedule
+
+The home screen shows the next scheduled time and temperature below the CV target.
+For example, **Mon 07:00 › 19.5 °C** sets the room target
+to 19.5 °C on Monday at 07:00. Both CV and TANK show **Schedules paused**
+in this spot when their schedule is off and has saved times. An empty
+schedule leaves the line blank.
+
+Tap **CV** to see up to three upcoming times, with the first in orange.
+Both schedules show every time even when the target stays the same.
+Tap **Schedules** to view or edit the week.
+
+1. Choose a day and tap **+ Add time**. Set the hour and minute, check the
+   settings to change and tap **Save**. Tap a value to check its row.
+   Tap the check mark to leave that setting alone. Times use five-minute steps. The temperature
+   buttons change the target by 0.5 °C. Each day can have up to eight times.
+2. Tap a saved time to edit or delete it. To reuse a day, tap **Copy day**,
+   select the destination days and tap **Copy & replace**. This replaces
+   all times on the selected days. The source and destination days lose
+   their previous links and form a new group. For example, copying Saturday
+   to **Weekend** links Saturday and Sunday together and leaves any links
+   between weekdays intact.
+3. Turn on the switch at the top. The schedule starts off by default.
+   After a connection loss, the master catches up to the latest missed
+   temperature, even if a later time only changed a mode. Missed mode
+   commands are skipped. Pausing cancels commands still waiting to be sent
+   for that schedule. A cycle already started on the pump can finish.
+
+Each time can change one or more settings. For example, check **Room target**
+and **Powerful** to set 20 °C and request 30 minutes of extra heating.
+The pump continues with the same target when Powerful ends. The automatic
+stop can end the boost earlier. An explicit Powerful duration takes priority
+over the automatic 90-minute start.
+
+**Heating control** selects Comfort or Efficiency. **Quiet** selects Off or
+level 1–3. The editor greys out combinations that request increased power
+and quiet operation together. If Quiet may already be active, check
+**Quiet → Off** alongside the Powerful duration. The panel waits for Quiet
+to stop before requesting Powerful. The reverse also applies.
+
+The **Linked days** column shows which days share each time, including the
+selected day. A blank column means the entry is independent. For a linked
+time, **Save** always asks which days to update. To unlink a time without
+changing its settings, open it, tap **Save** and choose **Only this one**.
+
+- **Only this one** changes the selected day and unlinks just this time.
+- **All copies** updates this time on every listed day, including the original.
+  If another time would overlap, the panel names the day and saves nothing.
+- **Back** returns to the editor with your changes intact.
+
+Other times on the same day keep their links. Deleting a time removes it only
+from the selected day. Times entered separately stay independent even if they
+have the same time and temperature.
+
+For example, set 07:00 to 20 °C and 22:30 to 18 °C. If you manually choose
+21 °C at noon, it stays at 21 °C until 22:30. Turning off the schedule
+keeps the current target and saves the week for later.
+
+You can edit the schedule on any panel. Each panel saves a local copy and
+shares it [over MQTT](mqtt.md#shared-settings). Your **Curve shift** settings still apply.
+P4 and S3 use Dutch local time with automatic daylight saving. Desktop and
+Android use the system time zone. Use the same time zone on all panels.
+
 ## Powerful mode
 
 Open **CV → Powerful** to choose Off, 30, 60 or 90 minutes. To reduce noise,
@@ -74,6 +137,31 @@ Off, waits up to 15 seconds for confirmation and checks the room again.
 Open **TANK** and adjust the target with **−** or **+**. The default is
 55 °C. Choose 40–75 °C in 1 °C steps. All panels share this target, even
 when the pump is temporarily using a different one.
+
+Use **TANK → Force DHW** to request hot water heating now or to cancel
+the request. TANK must already be on. The switch shows pump feedback and
+is disabled while control is unavailable. The pump decides whether to heat.
+While Force DHW is active, tank regulation uses the full tank target.
+
+### Weekly tank schedule
+
+Open **TANK → Schedules** to plan hot water temperatures independently
+of space heating. Choose a day, tap **+ Add time**, set the time, then check
+**Tank target**, **Force DHW** or both. Tap **Save**. A checked **Force DHW**
+starts a cycle without waiting for temperature feedback. The pump ends the
+cycle automatically. Leaving the box unchecked sends no Force DHW command.
+
+Turn on the switch to activate the week. The schedule is off by default. You can edit, delete and copy times just as in
+the [room schedule](#weekly-room-schedule). Each day has room for eight
+times at five-minute intervals. Tank targets use whole degrees from 40 to 75 °C.
+
+The home screen shows the next scheduled time and target in blue. Open **TANK**
+to see up to three upcoming times. A manual adjustment lasts until the next scheduled
+target. Turning off the schedule keeps the current target.
+
+Schedules leave the TANK power switch and **Prevent unnecessary tank heating**
+setting unchanged. Each panel saves the schedule locally and shares it over MQTT.
+The master runs both schedules using the same clock.
 
 ### Prevent unnecessary tank heating
 

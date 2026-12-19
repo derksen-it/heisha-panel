@@ -1,5 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 #include "panel_mqtt_client.h"
+#include "panel_schedule.h"
 #include "panel_mqtt_lease.h"
 #include "mqtt_client.h"
 #include "panel_time.h"
@@ -10,7 +11,7 @@
 static esp_mqtt_client_handle_t client;
 static atomic_bool connected, failed;
 static unsigned subscriptions;
-static char pump_prefix[97], message_topic[256], message_payload[128];
+static char pump_prefix[97], message_topic[256], message_payload[PANEL_SCHEDULE_SIZE];
 static int expected, received, message_qos, message_retain;
 static panel_mqtt_receive_fn receiver;
 static panel_mqtt_disconnect_fn disconnected;
@@ -107,7 +108,7 @@ bool panel_mqtt_client_start(const char *host, int port, const char *prefix,
         .session = {.protocol_ver = MQTT_PROTOCOL_V_3_1_1, .keepalive = 30},
         .network = {.timeout_ms = 3000, .disable_auto_reconnect = true},
         .task = {.stack_size = 6144, .priority = 3},
-        .buffer = {.size = 1024, .out_size = 512},
+        .buffer = {.size = 1024, .out_size = 1024},
     };
     return start_client(&client, &config, event_received);
 }

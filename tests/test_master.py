@@ -99,10 +99,55 @@ bool panel_mqtt_lease_cv(const char *topic, const char *payload) {
 }
 void panel_mqtt_lease_stop(void) {}
 int main(int argc, char **argv) {
-    (void)argv;
+    bool solo = argc > 1 && !strcmp(argv[1], "--no-master");
+    if (solo) panel_master_require_solo();
     assert(!panel_master_can_heat());
     assert(panel_master_init());
     panel_master_join();
+    if (solo) {
+        const char *presence = "heisha_panel/pump/presence";
+        const char *peer = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        const char *owner = "online aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        panel_master_snapshot_t state;
+        panel_master_snapshot(&state);
+        ready = true;
+        panel_master_tick("fixture", 1883);
+        panel_presence_tick(); assert(presence_sends == 1 && !starts);
+        now_ms += 6999;
+        panel_master_receive(presence, state.self, 32, false);
+        panel_master_receive(presence, peer, 32, true);
+        panel_master_receive("heisha_panel/other/presence", peer, 32, false);
+        panel_master_receive("heisha_panel/pump/cv_master", owner, 39, true);
+        panel_master_tick("fixture", 1883); assert(!starts);
+        ++now_ms;
+        panel_master_tick("fixture", 1883); assert(starts == 1 && panel_master_can_heat());
+        assert(panel_master_queue_cv(expected_command, expected_payload, now_ms + 15000, session));
+        panel_master_receive(presence, peer, 32, false);
+        assert(!panel_master_can_heat());
+        for (int i = 0; i < 10; ++i) {
+            now_ms += 2000;
+            panel_master_tick("fixture", 1883);
+            panel_master_receive(presence, peer, 32, false);
+            assert(!panel_master_can_heat() && starts == 1 && !sends);
+        }
+        now_ms += 6000;
+        panel_master_receive("heisha_panel/pump/cv_master", owner, 39, false);
+        now_ms += 6999;
+        panel_master_tick("fixture", 1883); assert(starts == 1);
+        ++now_ms;
+        panel_master_tick("fixture", 1883); assert(starts == 2 && panel_master_can_heat() && !sends);
+        panel_master_stop(); panel_presence_reset();
+        now_ms += 60000;
+        panel_master_tick("fixture", 1883); assert(starts == 2 && !panel_master_can_heat());
+        now_ms += 7000;
+        ready = false;
+        panel_master_tick("fixture", 1883); assert(starts == 3 && !panel_master_can_heat());
+        panel_master_receive(presence, peer, 32, false);
+        ready = true;
+        panel_master_tick("fixture", 1883); assert(!panel_master_can_heat());
+        puts("Solo desktop: discovery, release, cancellation, recovery and reconnect passed.");
+        return 0;
+    }
     if (argc > 1) {
         healthy = false;
         panel_master_tick("fixture", 1883); assert(starts == 1);
@@ -323,8 +368,9 @@ with tempfile.TemporaryDirectory(prefix='heisha-master-test-') as temporary:
     (directory / 'test.c').write_text(HARNESS)
     binary = directory / 'probe'
     subprocess.run([*shlex.split(os.environ.get('HOST_CC', 'cc')), '-std=c11', '-D_POSIX_C_SOURCE=200809L',
-        '-Dclock_gettime=heisha_test_clock', '-Wall', '-Wextra', '-Werror', '-pthread',
+        '-DPANEL_DESKTOP', '-Dclock_gettime=heisha_test_clock', '-Wall', '-Wextra', '-Werror', '-pthread',
         '-fsanitize=address,undefined', '-I', str(ROOT / 'main'), str(ROOT / 'main/panel_master.c'),
         str(directory / 'test.c'), '-lm', '-o', str(binary)], check=True)
     subprocess.run([str(binary)], check=True, timeout=5)
     subprocess.run([str(binary), 'initial-connect-retry'], check=True, timeout=5)
+    subprocess.run([str(binary), '--no-master'], check=True, timeout=5)

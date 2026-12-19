@@ -201,6 +201,49 @@ only if the user explicitly requests it.
   tests/test_heishamon_gui.py for both sizes and tests/test_panel_mqtt.py
   for broker startup. Verify scanning and reconnect on both physical radios.
 
+## Weekly room and tank schedules
+
+- All platforms store and sync `schedule` (desktop and Android `.schedule`)
+  as one retained preference. Default `0|||||||` means disabled and empty.
+  Seven Monday-first groups each start with | and contain up to eight
+  sorted HHMMtttgPQH entries, five-minute resolution, 50–350 tenths of a degree
+  Celsius. Use the same 0.5 °C button step as the manual room target.
+- Each target is optional (000 skips it). PQH uses one decimal digit per
+  setting, zero for unchecked and pump value plus one for checked. CV uses
+  Powerful, Quiet and heating control. Reject simultaneous active Quiet and
+  Powerful. TANK allows only 000 (unchanged) or 002 (start Force DHW).
+  Never schedule a Force DHW stop. Reject empty entries.
+  Run mode commands only on the live master at the due minute. Never replay
+  them on startup or takeover. Preserve the automatic Powerful stop.
+  Keep unsent CV and TANK commands separate. Cancel them on a change
+  to their schedule or loss of ownership. A mode-only slot must not hide a
+  missed target newer than the last recorded occurrence.
+  Force DHW uses SetForceDHW and TOP2 feedback. Require active DHW and
+  normal fault and defrost guards. Never gate Force DHW on temperature.
+- Each slot includes a required copy group marker. Use `-` for independent
+  entries or one of `A`–`Z`, `a`, `b` for two or more linked days with
+  identical times, targets and options. Never infer links from matching values.
+  Copy links belong to individual slots, persist in the same preference
+  and stay separate between CV and TANK. Validate all days before applying
+  a group edit. A single edit or deletion detaches only that occurrence.
+  Copy day resets all links on both the source and destination days, even
+  for unchanged entries. Preserve links among the remaining days and
+  unlink any remaining singleton.
+- All platforms store and sync `tank_schedule` (desktop and Android
+  `.tank-schedule`) independently, with the same encoding and disabled
+  default. Accept 400–750 tenths in whole °C steps. Its retained runtime
+  key `tank_slot` (local `.tank-slot`, default 0) uses the same format as
+  `schedule_slot`. Apply changes through the shared tank goal, preserving
+  manual edits, tank control guards and DHW power state. Publish the slot
+  after the goal. The editor, preview, timing and codec serve both schedules.
+- Only the master applies due targets after replay and clock synchronization.
+  P4 and S3 use Dutch CET/CEST. Host applications use system local time.
+  Retained runtime state `schedule_slot` (local `.schedule-slot`, default 0)
+  concatenates local minutes since Monday 1970-01-05 with three target digits
+  to preserve manual changes across restarts and handover. Catch-up must
+  not start Powerful. Test with test_schedule.py, test_heishamon_gui.py
+  and test_mqtt_service.py.
+
 ## Shared preferences
 
 - Store the selected target topic and last valid target in integer tenths
@@ -273,7 +316,13 @@ only if the user explicitly requests it.
   the old running timer. Ignore delayed older deadlines.
   Recheck at dispatch. Preserve decreases and manual controls.
   Only live MQTT feedback can confirm commands.
-- Keep round power buttons on the CV and TANK home and detail cards.
+- Keep each CV and TANK detail card identical to its home screen card.
+  Always use the same LVGL constructor and refresh logic for both locations.
+  Match dimensions, icon, title, arc, temperatures, status, round power button,
+  target controls and the next scheduled time or "Schedules paused" footer.
+  Omit the "Room temperature" and "Hot water" subtitles on both screens.
+  Only the home card opens the detail page. Verify both card pairs at 480
+  and 720 pixels in tests/test_heishamon_gui.py.
   Use the shared LVGL slide switch elsewhere. All power controls show
   confirmed state. Keep multi-option duration and level selectors as buttons.
 
@@ -1096,9 +1145,6 @@ Confirmed in two full-data publications:
 
 ## CV controls and matching left card — December 11, 2026
 
-- Expanded CV reuses the dashboard thermostat card constructor on the left,
-  including its icon, typography, ring, status and target footer. All controls
-  appear in a scrollable column on the right, with immediate actions and no Save.
 - Use Panasonic names: Comfort / Efficiency (Heating_Control TOP139), Powerful
   (TOP17: Off or 30/60/90 minutes), Quiet (TOP18: Off or levels 1/2/3). Do not
   invent Eco temperature presets. These are separate settings, not exclusive modes.
@@ -1321,6 +1367,13 @@ Confirmed in two full-data publications:
   unintended commands. No existing application or service was restarted.
 
 ## CV master among panels — December 12, 2026
+
+- Desktop `--no-master` is a process-local launch option. Keep normal
+  presence and telemetry, but claim only after seven seconds without a
+  live peer presence or owner heartbeat on the same prefix. Repeat discovery
+  on reconnect. Yield immediately and discard queued CV commands on peer
+  arrival. Two such desktops remain followers while they see each other.
+  Test with tests/test_master.py and tests/test_desktop_mqtt.py.
 
 - Cooperating panels must use the same actual MQTT broker and HeishaMon prefix.
   One panel may host that broker with the others connected as external clients.

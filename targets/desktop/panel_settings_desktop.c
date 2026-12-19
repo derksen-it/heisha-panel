@@ -1,5 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 #include "panel_settings_platform.h"
+#include "panel_schedule.h"
 #include "panel_time.h"
 #include <curl/curl.h>
 #include <errno.h>
@@ -87,7 +88,7 @@ static bool storage_load(char *host, size_t capacity, const char *key, const cha
     strcat(path, suffix);
     FILE *file = fopen(path, "r");
     if (!file) return errno == ENOENT;
-    char buffer[256];
+    char buffer[PANEL_SCHEDULE_SIZE + 64];
     size_t length = fread(buffer, 1, sizeof(buffer) - 1, file);
     char header[64];
     snprintf(header, sizeof(header), "heisha-settings-v1\n%s=", key);
@@ -178,6 +179,14 @@ bool panel_settings_powerful_start_on_save(const char *value) { return storage_s
 bool panel_settings_powerful_stop_on_load(char *value, size_t capacity) { return storage_load(value, capacity, "pwr_stop_on", ".pstop"); }
 bool panel_settings_powerful_stop_on_save(const char *value) { return storage_save(value, "pwr_stop_on", ".pstop"); }
 
+bool panel_settings_schedule_load(char *value, size_t capacity) { return storage_load(value, capacity, "schedule", ".schedule"); }
+bool panel_settings_schedule_save(const char *value) { return storage_save(value, "schedule", ".schedule"); }
+bool panel_settings_schedule_slot_load(char *value, size_t capacity) { return storage_load(value, capacity, "schedule_slot", ".schedule-slot"); }
+bool panel_settings_schedule_slot_save(const char *value) { return storage_save(value, "schedule_slot", ".schedule-slot"); }
+bool panel_settings_tank_schedule_load(char *value, size_t capacity) { return storage_load(value, capacity, "tank_schedule", ".tank-schedule"); }
+bool panel_settings_tank_schedule_save(const char *value) { return storage_save(value, "tank_schedule", ".tank-schedule"); }
+bool panel_settings_tank_slot_load(char *value, size_t capacity) { return storage_load(value, capacity, "tank_slot", ".tank-slot"); }
+bool panel_settings_tank_slot_save(const char *value) { return storage_save(value, "tank_slot", ".tank-slot"); }
 bool panel_settings_curve_auto_load(char *value, size_t capacity) { return storage_load(value, capacity, "curve_auto", ".curve"); }
 bool panel_settings_curve_auto_save(const char *value) { return storage_save(value, "curve_auto", ".curve"); }
 

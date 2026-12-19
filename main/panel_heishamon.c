@@ -24,7 +24,7 @@ static bool powerful_start_enabled = true, powerful_stop_enabled = true;
 static int cv_up_minutes = PANEL_CV_STEP_UP_DEFAULT;
 static int cv_down_minutes = PANEL_CV_STEP_DOWN_DEFAULT;
 static int powerful_stop = PANEL_POWERFUL_STOP_DEFAULT;
-static struct { panel_tank_goal_t value; bool publish, dirty, published_this_session; } tank_goal;
+static struct { panel_tank_goal_t value; bool publish, dirty, published_this_session, scheduled; } tank_goal;
 static pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
 static char prefix[PANEL_HEISHAMON_PREFIX_MAX + 1] = PANEL_HEISHAMON_DEFAULT_PREFIX;
 static uint64_t stale_ms = PANEL_HEISHAMON_DEFAULT_STALE_MS;
@@ -88,6 +88,7 @@ static const panel_hm_definition_t definitions[PANEL_HM_PARAMETER_COUNT] = {
     [PANEL_HM_HEATING_CONTROL] = {"main/Heating_Control", "TOP139", 0, 1, true},
     [PANEL_HM_QUIET] = {"main/Quiet_Mode_Level", "TOP18", 0, 3, true},
     [PANEL_HM_POWERFUL] = {"main/Powerful_Mode_Time", "TOP17", 0, 3, true},
+    [PANEL_HM_FORCE_DHW] = {"main/Force_DHW_State", "TOP2", 0, 1, true},
     [PANEL_HM_TANK_DELTA] = {"main/DHW_Heat_Delta", "TOP22", -12, -2, true},
     [PANEL_HM_FIELD_COUNT + 0] = {"main/Operations_Hours", "TOP11", 0, 0, true},
     [PANEL_HM_FIELD_COUNT + 1] = {"main/Operations_Counter", "TOP12", 0, 0, true},
@@ -571,12 +572,17 @@ void panel_target_snapshot(panel_room_snapshot_t *snapshot)
 
 void panel_target_local(int tenths)
 {
+    panel_target_apply(tenths, true);
+}
+
+void panel_target_apply(int tenths, bool live_edit)
+{
     if (tenths < 50 || tenths > 350) return;
     pthread_mutex_lock(&mutex);
     panel_hm_reading_t previous = *target_model.selected ? target_model.temperature : local_room_target;
     local_room_target = (panel_hm_reading_t){.known = true, .value = tenths / 10.0f};
     if (!previous.known || previous.value != local_room_target.value)
-        target_changed(local_room_target, true);
+        target_changed(local_room_target, live_edit);
     target_model.temperature = local_room_target;
     target_pending = *target_model.selected != 0;
     if (*target_model.selected) {
@@ -734,19 +740,32 @@ void panel_tank_goal_restore(int value, bool known)
     tank_goal.value.known = known && value >= 40 && value <= 75;
     tank_goal.value.value = tank_goal.value.known ? value : 0;
     tank_goal.value.revision = ++revision;
-    tank_goal.publish = tank_goal.dirty = tank_goal.published_this_session = false;
+    tank_goal.publish = tank_goal.dirty = tank_goal.published_this_session = tank_goal.scheduled = false;
     pthread_mutex_unlock(&mutex);
 }
-bool panel_tank_goal_set(int value)
+static bool set_tank_goal(int value, bool scheduled)
 {
     if (value < 40 || value > 75) return false;
     pthread_mutex_lock(&mutex);
+    if (scheduled && tank_goal.publish) {
+        pthread_mutex_unlock(&mutex);
+        return false;
+    }
+    tank_goal.scheduled = scheduled;
     if (!tank_goal.value.known || tank_goal.value.value != value) {
         tank_goal.value.known = true; tank_goal.value.value = value;
         tank_goal.value.revision = ++revision;
         tank_goal.publish = true; tank_goal.dirty = true;
     }
     pthread_mutex_unlock(&mutex); return true;
+}
+bool panel_tank_goal_set(int value) { return set_tank_goal(value, false); }
+bool panel_tank_goal_schedule(int value) { return set_tank_goal(value, true); }
+void panel_tank_goal_cancel_schedule(void)
+{
+    pthread_mutex_lock(&mutex);
+    if (tank_goal.scheduled) tank_goal.publish = tank_goal.scheduled = false;
+    pthread_mutex_unlock(&mutex);
 }
 bool panel_tank_goal_topic(char *topic, size_t capacity)
 {

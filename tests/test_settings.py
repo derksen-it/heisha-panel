@@ -48,6 +48,8 @@ bool delayed_tank_save(const char *text) {
     }
     return panel_settings_tank_save(text);
 }
+#include "panel_schedule.h"
+void panel_control_schedule(panel_schedule_kind_t kind, uint16_t options) { (void)kind; (void)options; }
 void panel_control_set_tank_control(bool enabled) { applied_dhw = enabled; }
 int main(void) {
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -470,7 +472,7 @@ class SettingsTest(unittest.TestCase):
         server.status_by_path = {}
         server.hidden, server.extra = set(hidden), extra
         data = [
-            (0,"Heatpump_State",1),(1,"Pump_Flow",17.2),(4,"Operating_Mode_State",4),
+            (0,"Heatpump_State",1),(1,"Pump_Flow",17.2),(2,"Force_DHW_State",0),(4,"Operating_Mode_State",4),
             (17,"Powerful_Mode_Time",0),(18,"Quiet_Mode_Level",0),(139,"Heating_Control",0),
             (5,"Main_Inlet_Temp",28.5),(6,"Main_Outlet_Temp",32.25),(7,"Main_Target_Temp",32),
             (8,"Compressor_Freq",38),(9,"DHW_Target_Temp",48),(10,"DHW_Temp",46),
