@@ -118,6 +118,107 @@ static void curve_case(const char *name) {
     room_reading("19.9");
     panel_room_set_curve_auto(true);
     tick(); assert(!sends && !panel_control_adjust_curve(1));
+    if (!strcmp(name,"curve_return") || !strcmp(name,"curve_return_min")) {
+        bool minimum = !strcmp(name,"curve_return_min");
+        feedback("Z1_Heat_Request_Temp",minimum ? "-4" : "2");
+        room_reading("20.2"); tick(); expect(0,shift,-5); confirm();
+        now_ms += 1000; room_reading("20"); tick();
+        if (!minimum) { expect(1,shift,1); confirm(); }
+        int count = minimum ? 1 : 2;
+        room_reading("19.9"); now_ms+=up_wait-2; tick(); assert(sends==count);
+        now_ms+=2; tick(); expect(count,shift,minimum ? -4 : 2);
+        return;
+    }
+    if (!strcmp(name,"curve_return_heat") || !strcmp(name,"curve_return_combined")) {
+        bool heat = !strcmp(name,"curve_return_heat");
+        const char *command = heat ? "SetHeatpump" : "SetOperationMode";
+        if (heat) feedback("Operating_Mode_State","0");
+        feedback("Z1_Heat_Request_Temp","-2");
+        room_reading("20.2"); tick(); expect(0,shift,-5); confirm();
+        room_reading("20.3"); tick(); expect(1,command,heat ? 0 : 3); confirm();
+        room_reading("20.1"); tick(); assert(sends==2);
+        room_reading("19.9"); tick(); expect(2,shift,-3);
+        panel_hm_snapshot_t view; panel_heishamon_snapshot(now_ms,&view);
+        assert(panel_control_validate_curve_shift(&view,-3));
+        panel_control_cv_sent(sent[2].deadline,sent[2].session);
+        assert(panel_heishamon_receive_mqtt("pump/main/Z1_Heat_Request_Temp","-3",2,now_ms,true));
+        tick(); assert(sends==3);
+        ++confirmed; ++now_ms; feedback("Z1_Heat_Request_Temp","-3"); tick();
+        tick(); expect(3,command,heat ? 1 : 4); confirm();
+        panel_room_set_cv_step(true,1);
+        now_ms+=warmup-1; tick(); assert(sends==4);
+        ++now_ms; tick(); expect(4,shift,-2);
+        return;
+    }
+    if (!strcmp(name,"curve_return_mismatch")) {
+        room_reading("20.2"); tick(); expect(0,shift,-5); confirm();
+        room_reading("20.3"); tick(); expect(1,"SetOperationMode",3); confirm();
+        room_reading("20"); tick(); expect(2,shift,-1);
+        panel_control_cv_sent(sent[2].deadline,sent[2].session);
+        ++confirmed; ++now_ms; feedback("Z1_Heat_Request_Temp","-3");
+        now_ms+=15000; tick(); tick(); assert(sends==3);
+        assert(panel_heishamon_receive_mqtt("pump/main/Z1_Heat_Request_Temp","-1",2,now_ms,true));
+        tick(); feedback("Z1_Heat_Request_Temp","-3"); tick(); assert(sends==3);
+        now_ms+=14999; tick(); expect(3,shift,-1);
+        panel_hm_snapshot_t view; panel_heishamon_snapshot(now_ms,&view);
+        assert(panel_control_validate_curve_shift(&view,-1)); confirm();
+        tick(); expect(4,"SetOperationMode",4);
+        return;
+    }
+    if (!strcmp(name,"curve_return_external")) {
+        room_reading("20.2"); tick(); expect(0,shift,-5); confirm();
+        room_reading("20"); tick(); expect(1,shift,-1);
+        panel_control_cv_sent(sent[1].deadline,sent[1].session);
+        feedback("Z1_Heat_Request_Temp","2");
+        now_ms+=30001; tick(); tick(); assert(sends==2);
+        panel_room_control_input_t room; panel_room_control_input(&room);
+        assert(!room.brake_saved && !room.return_pending);
+        return;
+    }
+    if (!strcmp(name,"curve_return_replay")) {
+        const char *topic = "heisha_panel/pump/cv_before_brake";
+        const char *invalid[] = {"200,-4,r","200,6,r","200,-5","200,1,","200,2,rX","200,","200,r","200,2.0"};
+        feedback("Z1_Heat_Request_Temp","-5");
+        panel_curve_wait_for_sync(true);
+        panel_room_control_input_t room;
+        for (size_t i=0; i<sizeof(invalid)/sizeof(*invalid); ++i) {
+            assert(panel_heishamon_receive_mqtt(topic,invalid[i],strlen(invalid[i]),now_ms,true));
+            panel_room_control_input(&room); assert(!room.brake_saved);
+        }
+        assert(panel_heishamon_receive_mqtt(topic,"200,2",5,now_ms,true));
+        panel_curve_wait_for_sync(false);
+        assert(panel_heishamon_receive_mqtt(topic,"",0,now_ms,true));
+        room_reading("20"); tick(); expect(0,shift,1); confirm();
+        return;
+    }
+    if (!strcmp(name,"curve_return_retry")) {
+        room_reading("20.2"); tick(); expect(0,shift,-5); confirm();
+        room_reading("20.3"); tick(); expect(1,"SetOperationMode",3); confirm();
+        room_reading("20"); tick(); expect(2,shift,-1);
+        panel_control_cv_sent(sent[2].deadline,sent[2].session);
+        ++confirmed; now_ms+=15001; tick();
+        now_ms+=14998; tick(); assert(sends==3);
+        ++now_ms; tick(); expect(3,shift,-1); confirm();
+        tick(); expect(4,"SetOperationMode",4);
+        return;
+    }
+    if (!strcmp(name,"curve_return_reset")) {
+        room_reading("20.2"); tick(); expect(0,shift,-5); confirm();
+        panel_target_local(201); panel_target_local(200);
+        room_reading("20"); tick(); assert(sends==1);
+        room_reading("19.9"); tick(); now_ms+=up_wait; tick(); expect(1,shift,-4);
+        return;
+    }
+    if (!strcmp(name,"curve_return_cancel")) {
+        room_reading("20.2"); tick(); expect(0,shift,-5); confirm();
+        room_reading("20"); tick(); expect(1,shift,-1);
+        room_reading("20.1");
+        panel_hm_snapshot_t view; panel_heishamon_snapshot(now_ms,&view);
+        assert(!panel_control_validate_curve_shift(&view,-1));
+        feedback("Z1_Heat_Request_Temp","3");
+        room_reading("20"); tick(); assert(sends==2);
+        return;
+    }
     if (!strcmp(name,"curve_drop_warmup")) {
         panel_room_set_cv_step(true, 1);
         feedback("Heatpump_State","0"); feedback("Heatpump_State","1");
@@ -531,7 +632,7 @@ static void curve_case(const char *name) {
         assert(panel_heishamon_receive(target, "19.1", 4, now_ms));
         room_reading("19.3"); tick(); expect(0,shift,-5); confirm();
         now_ms+=up_wait;
-        room_reading("19.1"); tick(); expect(1,shift,-4); confirm();
+        room_reading("19.1"); tick(); expect(1,shift,-1); confirm();
         now_ms+=up_wait; tick(); assert(sends==2);
         // A replay at T must not create another live drop.
         room_reading("19.2");
@@ -813,6 +914,8 @@ SCENARIOS = ("dispatch_manual", "reconnect_running", "reconnect_paused",
              "curve_compressor_heat", "curve_compressor_both", "curve_compressor_replay",
              "target_retry", "target_retry_newer", "target_retry_incoming",
              "curve_drop_warmup", "curve_drop_delayed", "curve_drop_busy", "curve_switch_no_shift", "curve_switch_replay",
+             "curve_return_external", "curve_return_replay", "curve_return_mismatch", "curve_return_retry", "curve_return_reset",
+             "curve_return", "curve_return_min", "curve_return_heat", "curve_return_combined", "curve_return_cancel",
              "curve_stop_busy", "curve_brake_busy", "curve_brake_retries", "curve_brake_late_feedback",
              "curve_intervals", "curve_missed_restart", "curve_rejoin_warmup", "curve_shared_warmup", "curve_warmup", "curve_warmup_dispatch", "curve_retry_start", "curve_retry_stop",
              "curve_cycle_power", "curve_cycle_mode",

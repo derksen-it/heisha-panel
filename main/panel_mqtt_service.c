@@ -17,7 +17,7 @@
 #include "esp_pthread.h"
 #endif
 
-static atomic_bool stopping;
+static atomic_bool stopping, received_data;
 static atomic_uint active_revision;
 #ifndef PANEL_MQTT_EXTERNAL_ONLY
 static atomic_bool broker_exited, broker_failed;
@@ -44,7 +44,9 @@ static void invalidate_transport(void)
 
 static void client_received(const char *topic, const void *data, int length, int qos, int retain)
 {
-    if (current()) panel_mqtt_received("external", topic, data, length, qos, retain, true);
+    if (!current()) return;
+    atomic_store(&received_data, true);
+    panel_mqtt_received("external", topic, data, length, qos, retain, true);
 }
 
 static void client_disconnected(void)
@@ -145,16 +147,21 @@ static void run_external(const panel_settings_snapshot_t *settings)
         if (!panel_settings_network_ready()) { pause_worker(); continue; }
         fprintf(stderr, "Connecting to external MQTT broker %s:%d\n", host, port);
         panel_settings_sync_begin();
+        atomic_store(&received_data, false);
         bool started = panel_mqtt_client_start(host, port, topic, client_received, client_disconnected);
-        uint64_t deadline = panel_now_ms() + 5000;
+        uint64_t start = panel_now_ms(), idle_since = start;
         while (started && current() && panel_settings_network_ready() && panel_mqtt_client_poll()) {
             if (panel_mqtt_client_ready()) {
                 backoff = 1;
                 panel_master_tick(host, port);
                 panel_mqtt_broker_tick();
-            } else if (panel_now_ms() >= deadline) break;
-            /* poll() waits when idle. Do not sleep after each received packet:
-             * retained startup bursts can precede later subscription ACKs. */
+            } else {
+                // A slow retained replay can precede the final subscription ACK.
+                // Keep the idle timeout, and bound a continuous stream with no ACK.
+                uint64_t now = panel_now_ms();
+                if (atomic_exchange(&received_data, false)) idle_since = now;
+                if (now - idle_since >= 5000 || now - start >= 30000) break;
+            }
         }
         panel_mqtt_client_stop();
         invalidate_transport();

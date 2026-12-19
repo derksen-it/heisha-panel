@@ -56,7 +56,7 @@ static void setup_finish(lv_event_t *event);
 static lv_obj_t *mqtt_overlay, *mqtt_mode, *mqtt_address, *mqtt_address_label;
 static lv_obj_t *mqtt_message, *mqtt_keyboard, *mqtt_description;
 static lv_obj_t *settings_icon, *details_icon, *panel_count;
-static lv_obj_t *cv_overlay, *cv_message, *cv_command_message, *cv_heating_caption;
+static lv_obj_t *cv_overlay, *cv_message, *cv_command_message;
 static bool cv_target_save_failed, tank_target_save_failed;
 static lv_obj_t *cv_control_values[5], *cv_request_caption;
 static struct {
@@ -195,7 +195,7 @@ static void cv_close(lv_event_t *event)
 {
     (void)event;
     if (cv_overlay) lv_obj_delete(cv_overlay);
-    cv_overlay = cv_message = cv_command_message = cv_heating_caption = NULL;
+    cv_overlay = cv_message = cv_command_message = NULL;
     cv_power_button = NULL;
     memset(&expanded_cv, 0, sizeof(expanded_cv));
 }
@@ -472,7 +472,7 @@ static void open_cv(lv_event_t *event)
     cv_target_buttons(reading, 320, 276);
     expanded_cv.target = target_readout(reading, 320, 276);
     box(target, 20, 104, 292, 1, BORDER, 0);
-    cv_heating_caption = label(target, "Space heating", 20, 18, small_font(), MUTED);
+    label(target, "Space heating", 20, 18, small_font(), MUTED);
     label(target, "Heating control", 20, 182, small_font(), MUTED);
     cv_control_values[0] = label(target, "--", 20, 48, body_font(), HEAT);
     cv_control_values[1] = label(target, "--", 218, 182, small_font(), HEAT);
@@ -1881,7 +1881,6 @@ static void refresh(lv_timer_t *timer)
         lv_arc_set_range(expanded_cv.arc, lv_arc_get_min_value(thermostats[0].arc), lv_arc_get_max_value(thermostats[0].arc));
         lv_arc_set_value(expanded_cv.arc, lv_arc_get_value(thermostats[0].arc));
         lv_obj_set_style_arc_opa(expanded_cv.arc, lv_obj_get_style_arc_opa(thermostats[0].arc, LV_PART_INDICATOR), LV_PART_INDICATOR);
-        set_text(cv_heating_caption, "Space heating");
         bool thermostat = panel_internal_thermostat(&state);
         bool curve_available = state.curve_correction.known && field[PANEL_HM_ZONE_SENSOR].known &&
             field[PANEL_HM_ZONE_SENSOR].value == 0;
@@ -1903,8 +1902,9 @@ static void refresh(lv_timer_t *timer)
         for (unsigned i = 0; i < 5; ++i) {
             panel_hm_reading_t reading = field[control_fields[i]];
             if (!reading.known) snprintf(text, sizeof(text), "--");
-            else if (i == 0) snprintf(text, sizeof(text), "%s", reading.value == 3 ? "Off" :
-                reading.value == 0 || reading.value == 4 ? "On" : "Other operating mode");
+            else if (i == 0) snprintf(text, sizeof(text), "%s", !command.functions_known ? "--" :
+                command.cv_on ? "On" : reading.value == 0 || reading.value == 3 || reading.value == 4 ?
+                "Off" : "Other operating mode");
             else if (i == 1) snprintf(text, sizeof(text), "%s", reading.value == 0 ? "Comfort" : "Efficiency");
             else if (i == 2) snprintf(text, sizeof(text), reading.value == 0 ? "Off" : "%d min", (int)reading.value * 30);
             else if (i == 3) snprintf(text, sizeof(text), reading.value == 0 ? "Off" : "Level %d", (int)reading.value);
@@ -1989,7 +1989,7 @@ static void reset_screen(void)
     setup_active = checking_host = importing_broker = false;
 #endif
     if (refresh_timer) { lv_timer_delete(refresh_timer); refresh_timer = NULL; }
-    cv_overlay = cv_message = cv_command_message = cv_heating_caption = NULL;
+    cv_overlay = cv_message = cv_command_message = NULL;
     memset(&expanded_cv, 0, sizeof(expanded_cv));
     settings_overlay = NULL;
     tank_overlay = tank_power_button = cv_power_button = tank_cycle = tank_pump_target = tank_threshold = tank_command_message = NULL;

@@ -125,7 +125,8 @@ def listening(port):
 
 class WireProxy:
     """Transparent TCP fixture; selectively interrupt a connection or its replies."""
-    def __init__(self, destination):
+    def __init__(self, destination, slow_replay=False):
+        self.slow_replay = slow_replay
         self.destination = destination
         self.stop = threading.Event()
         self.pairs = []
@@ -171,7 +172,11 @@ class WireProxy:
                 for source in readable:
                     if source is server and not pair['resume'].is_set():
                         continue
-                    data = source.recv(65536)
+                    # Throttle only the initial telemetry stream, before the last SUBACK.
+                    slow = self.slow_replay and source is server and pair is self.pairs[0]
+                    data = source.recv(512 if slow else 65536)
+                    if slow:
+                        time.sleep(.15)
                     if not data:
                         return
                     if source is server and pair['mute'].is_set():
@@ -818,6 +823,22 @@ class ServiceTests(unittest.TestCase):
                                                         'heisha_panel/service_test/presence'),
                              'Receiving retained state must not echo or publish commands')
 
+    def test_slow_retained_startup_keeps_making_progress(self):
+        external = self.start_broker()
+        publisher, commands = self.connect(external)
+        for i in range(180):
+            publisher.publish(f'service_test/main/Unused_{i}', "x" * 80, retain=True)
+        self.feedback(publisher, 'main/Main_Outlet_Temp', '33.5')
+        proxy = WireProxy(external, slow_replay=True)
+        self.addCleanup(proxy.close)
+        self.path.with_suffix('.conf.mqtt').write_text(f'heisha-settings-v1\nmqtt=external 127.0.0.1:{proxy.port}\n')
+        service = self.start_service()
+        self.until(lambda: self.command(service)['available'], timeout=13)
+        self.assertEqual(self.command(service)['flow'], 33.5)
+        log = self.service_logs[service.pid].read_text()
+        self.assertEqual(log.count('Connecting to external MQTT broker'), 1)
+        self.assertTrue(commands.empty())
+
     def test_large_retained_startup_burst_does_not_trigger_reconnects(self):
         external = self.start_broker()
         publisher, commands = self.connect(external)
@@ -908,6 +929,44 @@ class ServiceTests(unittest.TestCase):
         observer.publish(sensor, "20.21", qos=1).wait_for_publish(3)
         message = commands.get(timeout=3)
         self.assertEqual((message.topic, message.payload), ("service_test/commands/SetOperationMode", b"3"))
+
+        self.feedback(observer, "main/Operating_Mode_State", "3")
+        saved = "heisha_panel/service_test/cv_before_brake"
+        _, replay = self.connect(port, saved)
+        message = replay.get(timeout=3)
+        self.assertTrue(message.retain)
+        self.assertEqual(message.payload, b"200,0")
+
+        # A new master must restore the offset before restarting heating.
+        self.path = self.path.with_name("second.conf")
+        self.path.with_suffix(".conf.mqtt").write_text(f"heisha-settings-v1\nmqtt=external 127.0.0.1:{port}\n")
+        second = self.start_service()
+        self.until(lambda: self.command(second)["master"] and not self.command(service)["master"])
+        self.feedback(observer, "main/Operating_Mode_State", "3")
+        observer.publish(sensor, "19.9", qos=1).wait_for_publish(3)
+        self.assertEqual(replay.get(timeout=5).payload, b"200,0")
+        self.feedback(observer, "main/Z1_Heat_Request_Temp", "-5")
+        message = commands.get(timeout=3)
+        self.assertEqual((message.topic, message.payload), (shift, b"-1"))
+        self.assertEqual(replay.get(timeout=3).payload, b"200,0,r")
+        self.feedback(observer, "main/Z1_Heat_Request_Temp", "-3")
+        # A takeover while the return is unconfirmed must not start CV at -3.
+        self.path = self.path.with_name("third.conf")
+        self.path.with_suffix(".conf.mqtt").write_text(f"heisha-settings-v1\nmqtt=external 127.0.0.1:{port}\n")
+        third = self.start_service()
+        self.until(lambda: self.command(third)["master"] and not self.command(second)["master"])
+        self.feedback(observer, "main/Operating_Mode_State", "3")
+        observer.publish(sensor, "19.9", qos=1).wait_for_publish(3)
+        self.assertEqual(replay.get(timeout=5).payload, b"200,0,r")
+        self.feedback(observer, "main/Z1_Heat_Request_Temp", "-3")
+        message = commands.get(timeout=3)
+        self.assertEqual((message.topic, message.payload), (shift, b"-1"))
+        with self.assertRaises(queue.Empty):
+            commands.get(timeout=.4)
+        self.feedback(observer, "main/Z1_Heat_Request_Temp", "-1")
+        self.assertEqual(replay.get(timeout=3).payload, b"")
+        message = commands.get(timeout=3)
+        self.assertEqual((message.topic, message.payload), ("service_test/commands/SetOperationMode", b"4"))
 
     def test_cv_restart_keeps_current_shift(self):
         port = self.start_broker()

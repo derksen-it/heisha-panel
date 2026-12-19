@@ -75,6 +75,13 @@ static inline int panel_curve_desired(const panel_hm_snapshot_t *view,
 static inline bool panel_curve_allowed(const panel_hm_snapshot_t *view,
                                        const panel_room_control_input_t *room, int value)
 {
+    if (room->brake_saved && panel_room_restart(room)) {
+        return panel_cv_inputs(view, room) && view->curve_correction.known &&
+            (view->curve_correction.value == -5 || room->return_pending) &&
+            view->curve_correction.value != value && value > -5 && value <= 4 &&
+            value == room->before_brake - 1 &&
+            (panel_cv_off(view) || (panel_cv_active(view, room) && !view->cv_warming_up));
+    }
     return view->curve_correction.known && value >= -5 && value <= 5 &&
         value != view->curve_correction.value &&
         panel_cv_active(view, room) && !panel_room_too_warm(room) &&

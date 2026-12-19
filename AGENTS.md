@@ -219,9 +219,10 @@ only if the user explicitly requests it.
 - Share `curve_auto` (default Off) through local preferences and retained
   MQTT. Wait for the two-second replay window. Only the master controls TOP27
   automatically under weather-compensated water control.
-  Require a valid room sensor and effective target, live MQTT, Heat or
-  Heat + Tank, valve on CV, defrost Off and no known fault. Recheck at
-  dispatch and require fresh matching MQTT feedback. Disable manual curve
+  Require a valid room sensor and effective target, live MQTT, valve on
+  CV, defrost Off and no known fault. Regular steps require active Heat
+  or Heat + Tank. The one-time return may also run before a CV restart.
+  Recheck at dispatch and require fresh matching MQTT feedback. Disable manual curve
   edits during Auto. Manual CV and tank switches remain independent.
 - Compare the full room reading to the target T and T + 0.2 °C.
   Below T increase by 1 K. On a live drop from above to exactly T,
@@ -233,9 +234,18 @@ only if the user explicitly requests it.
   acknowledgement must never delay braking or a stop.
   Above that boundary stop CV regardless of compressor state. In
   Heat + Tank switch to Tank only. In Heat switch power off.
-  Restart at or below T using the current offset without restoring or
-  learning offsets. Require live off feedback and recheck demand before
-  retrying an unconfirmed switch after 30 seconds.
+  Restart at or below T using the current offset unless Auto reduced it
+  to −5 K. On live confirmation of an automatic reduction to −5 K, share
+  the target in tenths and the prior offset as retained runtime state on
+  `heisha_panel/<prefix>/cv_before_brake` (e.g. `200,2`). Only the master
+  publishes it. At or below T restore the previous offset minus 1 K once,
+  bypassing the regular interval. From −4 K keep −5 K without a write.
+  If CV is off, require live off feedback and confirm any offset change
+  before starting CV. Append `,r` while waiting for this confirmation.
+  A mismatched live offset during this wait must never authorize a restart,
+  even after takeover. Recheck demand before retrying after 30 seconds.
+  Otherwise a different live offset cancels the saved value. Clear it after
+  use, a target or sensor change or disabling Auto. Never infer it from −5 K alone.
 - Hidden shared preferences `cv_up_minutes` (default 30) and `cv_down_minutes`
   (default 15) control regular Auto steps on all platforms. Use 1–1440
   whole minutes as decimal strings in NVS and retained MQTT under

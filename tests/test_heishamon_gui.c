@@ -909,6 +909,16 @@ int main(int argc, char **argv)
     assert(!find_type(heating_card, &lv_switch_class));
     lv_obj_t *cv_power = assert_power_in_reading_card(expanded);
     assert(cv_power && !lv_obj_has_state(cv_power, LV_STATE_DISABLED));
+    // A Heat-only stop changes power while the operating mode stays Heat.
+    receive("main/Operating_Mode_State", "0");
+    receive("main/Heatpump_State", "0");
+    refresh();
+    assert(find_text(heating_card, "Off") && !lv_obj_has_state(cv_power, LV_STATE_CHECKED));
+    receive("main/Heatpump_State", "1");
+    refresh();
+    assert(find_text(heating_card, "On") && lv_obj_has_state(cv_power, LV_STATE_CHECKED));
+    receive("main/Operating_Mode_State", "4");
+    refresh();
     assert(!lv_obj_has_state(lv_obj_get_parent(find_text(expanded, "+")), LV_STATE_DISABLED));
     if (settings_screenshot && *settings_screenshot) {
         char automatic_path[512];

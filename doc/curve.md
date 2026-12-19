@@ -17,7 +17,7 @@ by 1 °C for the same outdoor temperature.
 3. Open **CV → Curve shift** and turn on **Auto**. The setting is shared
    across panels and defaults to Off.
 
-The [master panel](mqtt.md#multiple-panels) adjusts heating in Heat or
+The [master panel](mqtt.md#multiple-panels) makes regular adjustments in Heat or
 Heat + Tank mode. Adjustments pause during tank heating, defrost, faults
 or missing feedback. [Powerful mode](controls.md#powerful-mode) works independently.
 
@@ -28,6 +28,8 @@ enabled, the panel can restart heating after a manual stop.
 
 Let **T** be your room target. With heating enabled and **T = 19.0 °C**,
 the panel uses these rules. The offset stays between −5 K and +5 K.
+After an automatic drop to −5 K, the [return rule](#stops-and-restarts)
+takes priority over the regular steps at or below T.
 
 | Room reading | Action |
 | --- | --- |
@@ -66,12 +68,21 @@ Above T + 0.2 °C, Auto requests a stop without waiting for offset
 confirmation or a retry. In **Heat + Tank**, the pump switches to Tank
 only. In **Heat**, it powers off.
 
-Heating stays off until the room reaches **T or lower**. Auto then
-restarts heating without changing the offset. If the offset is still
-−5 K, heating restarts at −5 K. Auto checks demand again
-after a reboot, reconnect or change of master. An unconfirmed switch may
-be retried after 30 seconds. Auto needs a live offset reading to adjust
-the curve. It can switch heating on and off without that reading.
+When the pump confirms an automatic change to −5 K, Auto remembers
+the previous offset. As soon as the room cools to **T or lower**, Auto
+sets the offset to **the previous value minus 1 K** once, without waiting
+for the regular increase interval. For example, +2 K becomes +1 K on
+return. If the previous offset was −4 K, the offset stays at −5 K.
+
+If heating is off, Auto waits for the pump to confirm the new offset
+before restarting heating. If no change is needed, heating can restart
+immediately at T or below. With no saved value, Auto keeps the current
+offset. Changing the room target, selecting another sensor or turning
+Auto off clears the saved value.
+
+Auto checks demand again after a reboot, reconnect or change of master.
+An unconfirmed command to restore the offset or switch heating may be
+retried after 30 seconds.
 
 For **30 minutes after space heating switches on**, including a manual
 start, Auto can lower the offset but cannot raise it. A compressor restart

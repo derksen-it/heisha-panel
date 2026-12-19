@@ -36,6 +36,11 @@ static PANEL_EXTERNAL_BSS struct {
     bool cv_was_off;
     uint64_t cv_warmup_until, cv_warmup_utc, pending_warmup_utc;
     uint64_t pending_warmup_since;
+    struct {
+        uint64_t sent_ms;
+        int target_tenths, previous;
+        bool confirmed, returning;
+    } brake;
     uint64_t power_epoch_ms;
     uint64_t error_ms;
     bool mqtt_received, mqtt_offline, mqtt_unavailable, http_received, http_failed;
@@ -166,6 +171,44 @@ static panel_hm_reading_t local_room_target;
 static uint64_t room_control_revision;
 static bool target_pending;
 
+static void clear_brake(void)
+{
+    memset(&model.brake, 0, sizeof(model.brake));
+}
+
+// Keep the offset through a CV stop, even when TOP27 beats the send callback.
+// Only a return before an automatic restart needs an explicit confirmation gate.
+void panel_brake_sent(int previous, bool returning, uint64_t configuration, uint64_t session, uint64_t feedback)
+{
+    pthread_mutex_lock(&mutex);
+    panel_hm_reading_t target = *target_model.selected ? target_model.temperature : local_room_target;
+    if (curve_auto && target.known && configuration == room_control_revision &&
+        session == model.mqtt_generation && previous > -5 && previous <= 5) {
+        // The receive thread may already have processed the reply.
+        bool replied = model.tracking[PANEL_HM_ZONE_REQUEST].revision > feedback &&
+            model.tracking[PANEL_HM_ZONE_REQUEST].source == SOURCE_MQTT &&
+            !model.tracking[PANEL_HM_ZONE_REQUEST].replay && model.fields[PANEL_HM_ZONE_REQUEST].known;
+        int offset = (int)model.fields[PANEL_HM_ZONE_REQUEST].value;
+        if (returning && replied && offset == previous - 1) {
+            clear_brake();
+        } else if (returning || !model.brake.confirmed) {
+            model.brake.target_tenths = (int)lroundf(target.value * 10);
+            model.brake.previous = previous;
+            model.brake.sent_ms = panel_now_ms();
+            model.brake.returning = returning;
+            model.brake.confirmed = returning || (replied && offset == -5);
+        }
+    }
+    pthread_mutex_unlock(&mutex);
+}
+
+void panel_brake_clear(uint64_t configuration)
+{
+    pthread_mutex_lock(&mutex);
+    if (configuration == room_control_revision) clear_brake();
+    pthread_mutex_unlock(&mutex);
+}
+
 void panel_room_set_powerful_enabled(bool start, bool stop)
 {
     pthread_mutex_lock(&mutex);
@@ -178,6 +221,7 @@ void panel_room_set_powerful_enabled(bool start, bool stop)
 void panel_curve_wait_for_sync(bool waiting)
 {
     pthread_mutex_lock(&mutex);
+    if (waiting) clear_brake();
     curve_sync_pending = waiting;
     pthread_mutex_unlock(&mutex);
 }
@@ -186,6 +230,7 @@ void panel_room_set_curve_auto(bool enabled)
 {
     pthread_mutex_lock(&mutex);
     if (enabled != curve_auto) {
+        if (!enabled) clear_brake();
         fell_to_target = 0;
         ++model.function_revision;
         ++room_control_revision;
@@ -253,6 +298,7 @@ static bool exceeds_powerful_threshold(panel_hm_reading_t target)
 
 static void target_changed(panel_hm_reading_t target, bool live_edit)
 {
+    if (!curve_sync_pending) clear_brake();
     expire_meters(panel_now_ms());
     fell_to_target = 0;
     ++room_control_revision;
@@ -287,6 +333,7 @@ static bool external_select(panel_room_snapshot_t *source, const char *topic, bo
     if (!topic || (*topic && !(target ? panel_target_topic_valid(topic) : panel_room_topic_valid(topic)))) return false;
     pthread_mutex_lock(&mutex);
     if (strcmp(source->selected, topic)) {
+        if (!curve_sync_pending) clear_brake();
         if (target) target_pending = false;
         powerful_edit = 0;
         ++room_control_revision;
@@ -609,6 +656,7 @@ void panel_target_restore_local(int tenths, bool known)
     panel_hm_reading_t restored = {.known = known, .value = known ? tenths / 10.0f : 0};
     if (!*target_model.selected &&
         (restored.known != local_room_target.known || restored.value != local_room_target.value)) {
+        if (!curve_sync_pending) clear_brake();
         fell_to_target = 0;
         ++room_control_revision;
     }
@@ -624,6 +672,10 @@ void panel_room_control_input(panel_room_control_input_t *input)
     input->temperature = room_model.temperature;
     input->target = *target_model.selected ? target_model.temperature : local_room_target;
     input->configuration_revision = room_control_revision;
+    input->brake_saved = curve_auto && model.brake.confirmed && input->target.known &&
+        model.brake.target_tenths == lroundf(input->target.value * 10);
+    input->before_brake = model.brake.previous;
+    input->return_pending = model.brake.returning;
     input->fell_to_target = fell_to_target;
     input->powerful_edit = powerful_edit;
     input->powerful_stop_tenths = powerful_stop;
@@ -845,6 +897,7 @@ static bool receive_locked(const char *name, const void *payload, size_t length,
             model.mqtt_generation = model.availability_revision;
             model.offline = true;
             model.mqtt_offline = true;
+            if (!model.brake.confirmed) clear_brake();
             model.mqtt_received = false;
             powerful_edit = 0;
             clear_readings();
@@ -903,10 +956,50 @@ static bool receive_locked(const char *name, const void *payload, size_t length,
         reading->known = known;
         reading->value = value;
         reading->updated_ms = now_ms;
+        if (field == PANEL_HM_ZONE_REQUEST && known && !http && !replay && model.brake.target_tenths) {
+            if (model.brake.returning) {
+                // A different reading cannot release a pending restart.
+                if (value == model.brake.previous - 1) clear_brake();
+            } else if (!model.brake.confirmed && now_ms >= model.brake.sent_ms &&
+                       now_ms - model.brake.sent_ms > stale_ms) clear_brake();
+            else if (value == -5) model.brake.confirmed = true;
+            else if (model.brake.confirmed || value != model.brake.previous) clear_brake();
+        }
         if (field == PANEL_HM_MODE || field == PANEL_HM_POWER_STATE) track_cv_start(now_ms, replay);
     }
 done:
     return true;
+}
+
+static void receive_brake(const void *payload, size_t length, bool replay)
+{
+    if (!curve_sync_pending && (replay || !curve_auto)) return;
+    if (!length) {
+        if (model.brake.confirmed) clear_brake();
+        return;
+    }
+    bool returning = length >= 2 && !memcmp((const char *)payload + length - 2, ",r", 2);
+    if (returning) length -= 2;
+    if (length < 4 || length > 6) return;
+    const unsigned char *text = payload;
+    size_t i = 0;
+    int target = 0;
+    while (i < length && isdigit(text[i])) target = target * 10 + text[i++] - '0';
+    if (target < 50 || target > 350 || i >= length || text[i++] != ',') return;
+    bool negative = i < length && text[i] == '-';
+    if (negative) ++i;
+    if (i + 1 != length || !isdigit(text[i])) return;
+    int previous = (text[i] - '0') * (negative ? -1 : 1);
+    if (previous < (returning ? -3 : -4) || previous > 5) return;
+    // A newer live offset takes precedence over a delayed retained value.
+    if (model.tracking[PANEL_HM_ZONE_REQUEST].source == SOURCE_MQTT &&
+        !model.tracking[PANEL_HM_ZONE_REQUEST].replay && model.fields[PANEL_HM_ZONE_REQUEST].known &&
+        (returning ? model.fields[PANEL_HM_ZONE_REQUEST].value == previous - 1 :
+                     model.fields[PANEL_HM_ZONE_REQUEST].value != -5)) return;
+    model.brake.returning = returning;
+    model.brake.target_tenths = target;
+    model.brake.previous = previous;
+    model.brake.confirmed = true;
 }
 
 bool panel_heishamon_receive_mqtt(const char *topic, const void *payload, size_t length,
@@ -915,6 +1008,12 @@ bool panel_heishamon_receive_mqtt(const char *topic, const void *payload, size_t
     if (!topic || (!payload && length)) return false;
     if (pthread_mutex_lock(&mutex) != 0) return false;
     char goal_topic[PANEL_HEISHAMON_PREFIX_MAX + 48];
+    snprintf(goal_topic, sizeof(goal_topic), "heisha_panel/%s/cv_before_brake", prefix);
+    if (!strcmp(topic, goal_topic)) {
+        receive_brake(payload, length, replay);
+        pthread_mutex_unlock(&mutex);
+        return true;
+    }
     snprintf(goal_topic, sizeof(goal_topic), "heisha_panel/%s/cv_warmup_until", prefix);
     if (!strcmp(topic, goal_topic)) {
         receive_warmup(payload, length, now_ms);

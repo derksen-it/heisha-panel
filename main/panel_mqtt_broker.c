@@ -9,6 +9,7 @@
 #include "panel_mqtt_tick.h"
 #include "panel_master.h"
 #include <string.h>
+#include <math.h>
 #ifndef PANEL_MQTT_EXTERNAL_ONLY
 #include "mosq_broker.h"
 #endif
@@ -69,44 +70,59 @@ void panel_mqtt_received(const char *client, const char *topic, const void *data
         panel_master_receive(topic, data, (size_t)length, external && retain);
         panel_settings_sync_receive(topic, data, (size_t)length, external && retain);
         /* Internal publishers set retain on live messages too. */
-        panel_heishamon_receive_mqtt(topic, data, (size_t)length, panel_now_ms(), external && retain);
+        bool replay = external && retain;
+        // A delayed echo of our own retained state must not cancel a newer return.
+        if (!replay && topic && !strncmp(topic, "heisha_panel/", 13) &&
+            !strcmp(strrchr(topic, '/'), "/cv_before_brake") && panel_master_can_heat()) return;
+        panel_heishamon_receive_mqtt(topic, data, (size_t)length, panel_now_ms(), replay);
     }
 }
 
-/* Output only. Never feed the retained reading back into sensor discovery.
- * The broker worker owns this cache and refreshes it on every takeover. */
-static void publish_room_temperature(void)
+typedef struct {
+    uint64_t generation, retry_after;
+    char last[16];
+    bool sent;
+} room_publication_t;
+
+// Refresh each retained value independently when the master changes.
+static void publish_room_value(room_publication_t *cache, uint64_t generation,
+                               const char *key, const char *value)
 {
-    static uint64_t generation, retry_after;
-    static bool sent;
-    static char last[16];
+    uint64_t now = panel_now_ms();
+    if (cache->generation == generation &&
+        ((cache->sent && !strcmp(cache->last, value)) || now < cache->retry_after)) return;
+    if (cache->generation != generation) {
+        cache->generation = generation;
+        cache->sent = false;
+    }
+    char prefix[PANEL_HEISHAMON_PREFIX_MAX + 1], topic[PANEL_HEISHAMON_PREFIX_MAX + 48];
+    if (!panel_heishamon_prefix(prefix, sizeof(prefix))) return;
+    snprintf(topic, sizeof(topic), "heisha_panel/%s/%s", prefix, key);
+    if (panel_master_can_heat() && panel_mqtt_publish_target(topic, value)) {
+        strcpy(cache->last, value);
+        cache->sent = true;
+        cache->retry_after = 0;
+    } else cache->retry_after = now + 5000;
+}
+
+static void publish_room_state(void)
+{
+    static room_publication_t temperature, brake;
     panel_master_snapshot_t owner;
     panel_master_snapshot(&owner);
     if (!owner.master) return;
-    if (generation != owner.generation) {
-        generation = owner.generation;
-        sent = false;
-        retry_after = 0;
-    }
-    uint64_t now = panel_now_ms();
-    if (now < retry_after) return;
     panel_room_control_input_t room;
     panel_room_control_input(&room);
-    // Let retained sensor selection arrive before publishing the local fallback.
     if (room.curve_sync_pending) return;
-    char value[sizeof(last)] = "";
+    char value[sizeof(temperature.last)] = "";
     if (room.temperature.known)
         snprintf(value, sizeof(value), "%.1f", (double)room.temperature.value);
-    if (sent && !strcmp(last, value)) return;
-
-    char prefix[PANEL_HEISHAMON_PREFIX_MAX + 1], topic[PANEL_HEISHAMON_PREFIX_MAX + 48];
-    if (!panel_heishamon_prefix(prefix, sizeof(prefix))) return;
-    snprintf(topic, sizeof(topic), "heisha_panel/%s/room_temperature", prefix);
-    // An empty retained publication clears a previous master's stale value.
-    if (panel_master_can_heat() && panel_mqtt_publish_target(topic, value)) {
-        strcpy(last, value);
-        sent = true;
-    } else retry_after = now + 5000;
+    publish_room_value(&temperature, owner.generation, "room_temperature", value);
+    value[0] = 0;
+    if (room.brake_saved)
+        snprintf(value, sizeof(value), "%d,%d%s", (int)lroundf(room.target.value * 10),
+                 room.before_brake, room.return_pending ? ",r" : "");
+    publish_room_value(&brake, owner.generation, "cv_before_brake", value);
 }
 
 static uint64_t utc_now_ms(void)
@@ -144,7 +160,7 @@ void panel_mqtt_broker_tick(void)
 {
     panel_settings_sync_tick(panel_master_can_heat(), panel_mqtt_publish_target);
     sync_cv_warmup();
-    publish_room_temperature();
+    publish_room_state();
     panel_room_meter_publish(panel_now_ms(), panel_mqtt_publish_target);
     panel_control_broker_tick();
 }

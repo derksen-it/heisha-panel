@@ -111,6 +111,13 @@ permission stay local. The [warm-up timer](curve.md#timing-and-warm-up)
 uses `heisha_panel/<prefix>/cv_warmup_until`. Its value is a 13-digit Unix
 timestamp in milliseconds. The master clears it on stop or expiry.
 
+The master shares the [offset before an automatic drop to −5 K](curve.md#stops-and-restarts)
+on `heisha_panel/<prefix>/cv_before_brake`. The retained payload contains
+the target in tenths of a degree and the previous offset in K. For example,
+`200,2` means 20.0 °C and +2 K. A trailing `,r` means the panel is waiting
+for the pump to confirm the return offset before restarting heating.
+The master clears the message after use or cancellation.
+
 ## Pump commands
 
 Enable the command subscription in HeishaMon. The panel sends commands

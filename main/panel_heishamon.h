@@ -182,6 +182,8 @@ typedef struct {
     panel_hm_reading_t temperature, target;
     uint64_t configuration_revision;
     uint64_t fell_to_target;  // Revision of a live drop to exactly the target.
+    bool brake_saved, return_pending;
+    int before_brake;
     /* Nonzero only for a qualifying target edit, never a room reading alone. */
     uint64_t powerful_edit;
     int cv_step_up_minutes, cv_step_down_minutes;
@@ -191,6 +193,8 @@ typedef struct {
 /* Atomic, compact view of the same selected room and effective UI target. */
 void panel_room_control_input(panel_room_control_input_t *input);
 void panel_room_clear_drop(uint64_t drop);
+void panel_brake_sent(int previous, bool returning, uint64_t configuration, uint64_t session, uint64_t feedback);
+void panel_brake_clear(uint64_t configuration);
 /* Only live MQTT feedback can confirm a command. HTTP and retained replay return revision zero. */
 uint64_t panel_heishamon_mqtt_revision(panel_hm_field_t field, int expected, bool *matches);
 
