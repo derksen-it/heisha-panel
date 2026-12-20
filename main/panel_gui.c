@@ -18,6 +18,7 @@
 #include "panel_master.h"
 #include <stdio.h>
 #include <inttypes.h>
+#include <time.h>
 #include <math.h>
 #include <string.h>
 
@@ -41,6 +42,11 @@ static lv_obj_t *tank_overlay, *tank_cycle, *tank_pump_target, *tank_threshold, 
 static void open_tank(lv_event_t *event);
 static lv_obj_t *metric_values[3], *connection_label[2], *connection_dot[2], *fault_label;
 static lv_obj_t *compressor_label, *power_label;
+static struct {
+    lv_obj_t *page, *code, *seen, *status, *hint, *reset, *cancel, *confirm;
+    uint64_t id, session, confirm_until;
+    bool rejected;
+} fault_ui;
 static lv_obj_t *settings_host, *settings_message, *settings_keyboard, *settings_sensor, *settings_target;
 static lv_obj_t *tank_control_switch;
 static lv_obj_t *powerful_toggle[2], *curve_auto_switch, *curve_auto_label;
@@ -462,16 +468,22 @@ static void schedule_temperature(panel_schedule_kind_t kind, int tenths, char *o
     else snprintf(out, size, "%d.%d °C", tenths / 10, tenths % 10);
 }
 
-static lv_obj_t *schedule_button(lv_obj_t *parent, const char *text, int x, int y, int w, int h,
-                                 int action, uint32_t color)
+static lv_obj_t *action_button(lv_obj_t *parent, const char *text, int x, int y, int w, int h,
+                               lv_event_cb_t callback, int action, uint32_t color, uint32_t ink)
 {
     lv_obj_t *button = box(parent, x, y, w, h, color, 14);
     lv_obj_set_style_bg_opa(button, LV_OPA_60, LV_STATE_PRESSED);
     lv_obj_add_flag(button, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_add_event_cb(button, schedule_click, LV_EVENT_CLICKED, (void *)(intptr_t)action);
-    if (text) lv_obj_center(label(button, text, 0, 0, body_font(), color == plan_color ? BG : TEXT));
+    lv_obj_add_event_cb(button, callback, LV_EVENT_CLICKED, (void *)(intptr_t)action);
+    if (text) lv_obj_center(label(button, text, 0, 0, body_font(), ink));
     if (lv_group_get_default()) lv_group_add_obj(lv_group_get_default(), button);
     return button;
+}
+
+static lv_obj_t *schedule_button(lv_obj_t *parent, const char *text, int x, int y, int w, int h,
+                                 int action, uint32_t color)
+{
+    return action_button(parent, text, x, y, w, h, schedule_click, action, color, color == plan_color ? BG : TEXT);
 }
 
 static void schedule_modes(panel_schedule_kind_t kind, uint16_t options, char *out, size_t size)
@@ -2009,6 +2021,105 @@ static void open_settings(lv_event_t *event)
     settings_keyboard = address_keyboard(settings_overlay, settings_host, settings_keyboard_done);
 }
 
+static void close_fault(lv_event_t *event)
+{
+    (void)event;
+    fault_ui.confirm_until = 0;
+    lv_obj_delete(fault_ui.page);
+    fault_ui.page = NULL;
+}
+
+static void fault_action(lv_event_t *event)
+{
+    lv_obj_t *button = lv_event_get_current_target(event);
+    uint64_t now = panel_now_ms();
+    if (button == fault_ui.reset) {
+        fault_ui.rejected = false;
+        fault_ui.confirm_until = now + 30000;
+    } else {
+        if (button == fault_ui.confirm && now < fault_ui.confirm_until)
+            fault_ui.rejected = !panel_control_reset_fault(fault_ui.id, fault_ui.session);
+        fault_ui.confirm_until = 0;
+    }
+    refresh(NULL);
+}
+
+static void open_fault(lv_event_t *event)
+{
+    if (fault_ui.page) return;
+    lv_obj_t *page = fault_ui.page = box(lv_screen_active(), 0, 0, 720, 720, BG, 0);
+    lv_obj_add_flag(page, LV_OBJ_FLAG_CLICKABLE);
+    label(page, "Heat pump fault", 32, 22, compact ? &lv_font_montserrat_24 : &lv_font_montserrat_32, TEXT);
+    lv_obj_t *card = box(page, 32, 84, 656, 202, CARD, 20);
+    lv_obj_add_flag(card, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(card, close_fault, LV_EVENT_CLICKED, NULL);
+    centered(card, "Reported by HeishaMon", 19, small_font(), MUTED);
+    fault_ui.code = centered(card, "", 62, compact ? &lv_font_montserrat_32 : &lv_font_montserrat_48, 0xF18B86);
+    fault_ui.seen = centered(card, "", 144, body_font(), TEXT);
+    centered(page, "Before resetting, check for faults", 315, body_font(), HEAT);
+    centered(page, "Check the Panasonic app, the heat pump display\nand your thermostat.", 353, small_font(), TEXT);
+    fault_ui.status = centered(page, "", 427, body_font(), TEXT);
+    fault_ui.hint = centered(page, "", 466, small_font(), MUTED);
+    // Separate confirmation from the initial tap so a double tap cannot reset the pump.
+    fault_ui.reset = action_button(page, "Reset controller", 32, 606, 656, 82, fault_action, 0, BORDER, TEXT);
+    fault_ui.cancel = action_button(page, "Cancel", 32, 525, 310, 68, fault_action, 0, BORDER, TEXT);
+    fault_ui.confirm = action_button(page, "Confirm reset", 378, 525, 310, 68, fault_action, 0, 0xF18B86, BG);
+    fault_ui.rejected = false;
+    if (event) refresh(NULL);
+}
+
+static void refresh_fault(const panel_hm_snapshot_t *state, const panel_cv_command_snapshot_t *command)
+{
+    bool reported = state->error_known && strcmp(state->error, "No error");
+    lv_obj_set_flag(fault_label, LV_OBJ_FLAG_CLICKABLE, reported);
+    if (!fault_ui.page && state->fault_id && fault_ui.id != state->fault_id &&
+        !settings_overlay && !details_overlay && !tank_overlay && !cv_overlay && !mqtt_overlay)
+        open_fault(NULL);
+    if (!fault_ui.page) return;
+    if (fault_ui.id != state->fault_id || fault_ui.session != state->mqtt_generation) {
+        fault_ui.confirm_until = 0;
+        fault_ui.rejected = false;
+        fault_ui.id = state->fault_id;
+        fault_ui.session = state->mqtt_generation;
+    }
+    if (state->error_known && !state->error_replay && !reported) {
+        close_fault(NULL);
+        return;
+    }
+    bool pending = command->reset_status == RESET_QUEUED || command->reset_status == RESET_WAITING;
+    bool connected = state->live_mqtt_feedback && command->available;
+    bool allowed = state->fault_id && connected && !command->busy && !pending;
+    if (!allowed || panel_now_ms() >= fault_ui.confirm_until) fault_ui.confirm_until = 0;
+    bool confirm = fault_ui.confirm_until != 0;
+    set_text(fault_ui.code, reported ? state->error : "--");
+    char seen[64] = "";
+    if (state->fault_id) {
+        time_t first = (time_t)state->fault_since_utc;
+        struct tm local;
+        if (!first || !localtime_r(&first, &local) ||
+            !strftime(seen, sizeof(seen), "First seen  %Y-%m-%d  %H:%M:%S", &local))
+            snprintf(seen, sizeof(seen), "First seen  -  Waiting for clock");
+    }
+    set_text(fault_ui.seen, seen);
+    const char *status = !state->fault_id ? "Waiting for pump status" :
+        !connected ? "Waiting for MQTT" :
+        pending ? "Waiting for the controller to respond" :
+        command->busy ? "Another command is in progress" :
+        confirm ? "Reset the Panasonic heat pump controller?" :
+        fault_ui.rejected ? "Reset not sent" :
+        command->reset_status == RESET_UNCONFIRMED ? "Reset unconfirmed" : "Resolve the cause first";
+    set_text(fault_ui.status, status);
+    set_text(fault_ui.hint, !state->fault_id ? "A current fault reading is required to reset." :
+        pending ? "The code stays visible until the pump clears it." :
+        confirm ? "The pump may resume operation.\nOnly continue if the cause has been resolved." :
+        "If the fault persists or returns, contact your installer.");
+    lv_obj_set_flag(fault_ui.reset, LV_OBJ_FLAG_HIDDEN, confirm);
+    lv_obj_set_state(fault_ui.reset, LV_STATE_DISABLED, !allowed);
+    lv_obj_set_style_opa(fault_ui.reset, allowed ? LV_OPA_COVER : LV_OPA_40, 0);
+    lv_obj_set_flag(fault_ui.cancel, LV_OBJ_FLAG_HIDDEN, !confirm);
+    lv_obj_set_flag(fault_ui.confirm, LV_OBJ_FLAG_HIDDEN, !confirm);
+}
+
 static void close_details(lv_event_t *event)
 {
     (void)event;
@@ -2196,7 +2307,7 @@ static const char *operating_status(const panel_hm_snapshot_t *state, bool tank,
     if (state->status == PANEL_HM_OFFLINE) return "Offline";
     if (state->status == PANEL_HM_STALE) return "Stale data";
     if (!known) return "Awaiting data";
-    if (state->error_known && strcmp(state->error, "No error")) return "Heat pump fault";
+    if (state->fault_blocked) return "Heat pump fault";
     const panel_hm_reading_t *field = state->fields;
     if (field[PANEL_HM_DEFROST].known && field[PANEL_HM_DEFROST].value == 1) return tank ? "Paused" : "Defrosting";
     if (field[PANEL_HM_POWER_STATE].known && field[PANEL_HM_POWER_STATE].value == 0) return "Standby";
@@ -2321,14 +2432,16 @@ static void refresh(lv_timer_t *timer)
         set_text(tank_threshold, text);
         bool reached = field[PANEL_HM_TANK_TEMP].known && field[PANEL_HM_TANK_TEMP].value >= command.tank_target;
         set_text(tank_cycle, !command.functions_known ? "Waiting for pump status" : !command.tank_on ? "Tank is Off" :
+            panel_sterilizing(&state) ? "Sterilization active" :
             field[PANEL_HM_FORCE_DHW].known && field[PANEL_HM_FORCE_DHW].value ? "Force DHW active" :
             !command.tank_control ? "Pump controls the tank target" :
             !field[PANEL_HM_COMPRESSOR].known || !field[PANEL_HM_VALVE].known ? "Waiting for pump status" :
             !command.tank_heating ? "Waiting for the reheat threshold" :
             reached ? "Waiting for tank heating to stop" : "Heating to the UI target");
-        bool available = command.available && !command.busy && panel_force_dhw_allowed(&state) &&
-                         field[PANEL_HM_FORCE_DHW].known;
-        show_switch(force_dhw_switch, field[PANEL_HM_FORCE_DHW].known && field[PANEL_HM_FORCE_DHW].value == 1);
+        bool forced = field[PANEL_HM_FORCE_DHW].known && field[PANEL_HM_FORCE_DHW].value == 1;
+        bool available = command.available && !command.busy && field[PANEL_HM_FORCE_DHW].known &&
+                         panel_force_dhw_allowed(&state, !forced);
+        show_switch(force_dhw_switch, forced);
         if (available) lv_obj_remove_state(force_dhw_switch, LV_STATE_DISABLED);
         else lv_obj_add_state(force_dhw_switch, LV_STATE_DISABLED);
         lv_obj_set_style_opa(force_dhw_switch, available ? LV_OPA_COVER : LV_OPA_40, 0);
@@ -2423,6 +2536,7 @@ static void refresh(lv_timer_t *timer)
     bool fault = state.error_known && strcmp(state.error, "No error");
     snprintf(text, sizeof(text), fault ? "Heat pump fault: %s" : "%s", fault ? state.error : "");
     set_text(fault_label, text);
+    refresh_fault(&state, &command);
     if (details_status) {
         if (!fault) snprintf(text, sizeof(text), "%s | %s", connections[0], connections[1]);
         set_text(details_status, text);
@@ -2433,6 +2547,7 @@ static void refresh(lv_timer_t *timer)
 
 static void reset_screen(void)
 {
+    memset(&fault_ui, 0, sizeof(fault_ui));
 #ifdef PANEL_RADIO_UI
     wifi_overlay = ble_overlay = wifi_next = host_choices = NULL;
     discovering_host = false;
@@ -2507,6 +2622,9 @@ void panel_gui_start(void)
     lv_obj_align(panel_count, LV_ALIGN_TOP_RIGHT, -px(7), px(3));
 
     fault_label = label(screen, "", 32, 104, small_font(), 0xF18B86);
+    lv_obj_set_ext_click_area(fault_label, px(10));
+    lv_obj_set_style_text_decor(fault_label, LV_TEXT_DECOR_UNDERLINE, 0);
+    lv_obj_add_event_cb(fault_label, open_fault, LV_EVENT_CLICKED, NULL);
     compressor_label = label(screen, "Compressor -- Hz", 32, 130, small_font(), MUTED);
     power_label = label(screen, "In -- W / Out -- W", 370, 130, small_font(), MUTED);
     thermostat(screen, 32, 178, PANEL_PLAN_CV, true);

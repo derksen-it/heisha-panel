@@ -321,6 +321,23 @@ class ServiceTests(unittest.TestCase):
     def feedback(self, client, topic, value):
         client.publish('service_test/' + topic, value, qos=1, retain=True).wait_for_publish(3)
 
+    def test_fault_timestamp_retained_until_clear(self):
+        service = self.start_service()
+        self.until(lambda: self.command(service)["master"])
+        topic = "heisha_panel/service_test/fault_since"
+        client, messages = self.connect(self.local_port, topic)
+        self.feedback(client, "main/Error", "H76")
+        first = messages.get(timeout=5).payload
+        self.assertRegex(first, rb"^H76,[0-9]{10}$")
+        _, replay = self.connect(self.local_port, topic)
+        self.assertEqual(replay.get(timeout=3).payload, first)
+        self.feedback(client, "main/Error", "H76")
+        self.feedback(client, "main/Error", "No error")
+        self.assertEqual(messages.get(timeout=3).payload, b"")
+        _, cleared = self.connect(self.local_port, topic)
+        with self.assertRaises(queue.Empty):
+            cleared.get(timeout=.4)
+
     def test_retained_room_temperature_on_internal_broker(self):
         service = self.start_service()
         self.until(lambda: self.command(service)["master"])

@@ -633,8 +633,68 @@ static void test_only_live_feedback_confirms_commands(void)
     }
 }
 
+static void test_sterilization_reconnect(void)
+{
+    reset();
+    receive("main/Sterilization_State", "1", 100);
+    panel_heishamon_transport_lost();
+    assert(panel_heishamon_receive_mqtt("panasonic_heat_pump/main/Sterilization_State", "0", 1, 120, true));
+    panel_heishamon_snapshot(120, &state);
+    assert(!state.fields[PANEL_HM_STERILIZATION].known);
+    bool wanted[PANEL_HM_PARAMETER_COUNT];
+    uint64_t ticket = panel_heishamon_http_plan(130, false, wanted);
+    assert(wanted[PANEL_HM_STERILIZATION]);
+    panel_hm_http_update_t off = {.parameter = PANEL_HM_STERILIZATION, .length = 1, .payload = "0"};
+    assert(panel_heishamon_http_apply(&off, 1, ticket, 140));
+    panel_heishamon_snapshot(140, &state);
+    assert(state.fields[PANEL_HM_STERILIZATION].known && !state.fields[PANEL_HM_STERILIZATION].value);
+    assert(!state.live_mqtt_feedback);
+}
+
+static void test_fault_first_seen(void)
+{
+    reset();
+    const char *key = "heisha_panel/panasonic_heat_pump/fault_since";
+    const char *topic = "panasonic_heat_pump/main/Error";
+    char value[16];
+    assert(panel_heishamon_receive_mqtt(key, "H76,1750000000", 14, 100, true));
+    assert(panel_heishamon_receive_mqtt(topic, "H76", 3, 110, true));
+    panel_heishamon_snapshot(110, &state);
+    assert(state.error_replay && !state.fault_id && !panel_fault_sync(110, 1800000000000ULL, value));
+    bool wanted[PANEL_HM_PARAMETER_COUNT];
+    panel_heishamon_http_plan(120, false, wanted);
+    assert(wanted[PANEL_HM_ERROR_PARAMETER]);
+    receive("main/Error", "H76", 200);
+    assert(!panel_fault_sync(200, 0, value));
+    assert(panel_fault_sync(1200, 1800000000000ULL, value) && !strcmp(value, "H76,1750000000"));
+    panel_heishamon_snapshot(1200, &state);
+    uint64_t id = state.fault_id;
+    assert(id && state.fault_since_utc == 1750000000);
+    receive("main/Error", "H76", 1500);
+    assert(panel_heishamon_receive_mqtt(topic, "No error", 8, 1600, true));
+    panel_heishamon_snapshot(1600, &state);
+    assert(state.fault_id == id);
+    receive("LWT", "Offline", 2000);
+    assert(!panel_fault_sync(2000, 1800000001000ULL, value));
+    receive("LWT", "Online", 2100);
+    receive("main/Error", "H76", 2200);
+    panel_heishamon_snapshot(2200, &state);
+    assert(state.fault_id == id && state.fault_since_utc == 1750000000);
+    receive("main/Error", "No error", 2300);
+    assert(panel_fault_sync(2300, 1800000002000ULL, value) && !*value);
+    receive("main/Error", "H76", 3000);
+    assert(panel_heishamon_receive_mqtt(key, "H76,1750000000", 14, 3100, true));
+    assert(panel_fault_sync(5000, 1800000005000ULL, value) && !strcmp(value, "H76,1800000003"));
+    panel_heishamon_snapshot(5000, &state);
+    assert(state.fault_id && state.fault_id != id);
+    receive("main/Error", "F12", 6000);
+    assert(panel_fault_sync(6000, 1800000006000ULL, value) && !strcmp(value, "F12,1800000006"));
+}
+
 int main(void)
 {
+    test_sterilization_reconnect();
+    test_fault_first_seen();
     test_only_live_feedback_confirms_commands();
     test_shared_prevention();
     test_validation(); test_freshness(); test_cop(); test_counters_and_sensors(); test_real_power_profile();

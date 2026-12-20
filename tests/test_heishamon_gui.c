@@ -750,6 +750,61 @@ int main(int argc, char **argv)
     lv_obj_t *back = lv_obj_get_parent(find_text(screen, "Back"));
     lv_obj_send_event(back, LV_EVENT_CLICKED, NULL);
     assert(!find_text(screen, "Settings")); // Saved settings leave without a question.
+    panel_control_broker_tick();
+    char fault_value[16];
+    assert(panel_fault_sync(panel_now_ms(), 1800000000000ULL, fault_value));
+    refresh();
+    lv_obj_t *fault_page = lv_obj_get_child(screen, -1);
+    assert(find_text(fault_page, "H72") && find_text(fault_page, "Reset controller"));
+    assert(!find_text(fault_page, "Back"));
+    const char *checks = "Check the Panasonic app, the heat pump display\nand your thermostat.";
+    assert(find_text(fault_page, "Before resetting, check for faults"));
+    assert(find_text(fault_page, checks));
+    if (settings_screenshot && *settings_screenshot) {
+        char path[512];
+        snprintf(path, sizeof(path), "%s.fault.bmp", settings_screenshot);
+        screenshot(display, path);
+    }
+    click_text(fault_page, "Reset controller");
+    assert(find_text(fault_page, "Reset the Panasonic heat pump controller?"));
+    assert(find_text(fault_page, checks));
+    lv_obj_update_layout(fault_page);
+    lv_obj_t *hint = find_text(fault_page, "The pump may resume operation.\nOnly continue if the cause has been resolved.");
+    lv_obj_t *confirm = lv_obj_get_parent(find_text(fault_page, "Confirm reset"));
+    lv_obj_t *reset_button = lv_obj_get_parent(find_text(fault_page, "Reset controller"));
+    assert(lv_obj_get_y(confirm) + lv_obj_get_height(confirm) < lv_obj_get_y(reset_button));
+    assert(hint && lv_obj_get_y(hint) + lv_obj_get_height(hint) < lv_obj_get_y(confirm));
+    if (settings_screenshot && *settings_screenshot) {
+        char path[512];
+        snprintf(path, sizeof(path), "%s.confirm.bmp", settings_screenshot);
+        screenshot(display, path);
+    }
+    lv_obj_t *cancel = lv_obj_get_parent(find_text(fault_page, "Cancel"));
+    assert(!lv_obj_has_flag(cancel, LV_OBJ_FLAG_HIDDEN));
+    assert(!lv_obj_has_flag(confirm, LV_OBJ_FLAG_HIDDEN));
+    assert(lv_obj_has_flag(reset_button, LV_OBJ_FLAG_HIDDEN));
+    click_text(fault_page, "Cancel");
+    assert(lv_obj_has_flag(cancel, LV_OBJ_FLAG_HIDDEN));
+    assert(lv_obj_has_flag(confirm, LV_OBJ_FLAG_HIDDEN));
+    assert(!lv_obj_has_flag(reset_button, LV_OBJ_FLAG_HIDDEN));
+    panel_control_snapshot(&saved_control);
+    assert(saved_control.reset_status == RESET_IDLE);
+    click_text(fault_page, "Reset controller");
+    click_text(fault_page, "H72");
+    refresh();
+    assert(!find_text(screen, "Reset controller"));
+    lv_obj_send_event(find_text(screen, "Heat pump fault: H72"), LV_EVENT_CLICKED, NULL);
+    fault_page = lv_obj_get_child(screen, -1);
+    assert(lv_obj_has_flag(lv_obj_get_parent(find_text(fault_page, "Confirm reset")), LV_OBJ_FLAG_HIDDEN));
+    click_text(fault_page, "Reset controller");
+    receive("main/Error", "F12");
+    refresh();
+    assert(find_text(fault_page, "F12"));
+    assert(lv_obj_has_flag(lv_obj_get_parent(find_text(fault_page, "Confirm reset")), LV_OBJ_FLAG_HIDDEN));
+    receive("main/Error", "No error");
+    refresh();
+    assert(!find_text(screen, "Reset controller") && !find_text(screen, "Heat pump fault: F12"));
+    panel_control_broker_stopped();
     click_text(screen, "+");
     panel_room_control_input(&saved_room);
     assert(saved_room.target.known && saved_room.target.value == 20.5f);
@@ -1145,6 +1200,10 @@ int main(int argc, char **argv)
     lv_obj_t *tank_page = lv_obj_get_child(screen, lv_obj_get_child_count(screen) - 1);
     assert(find_text(tank_page, "Force DHW"));
     receive("main/Force_DHW_State", "0");
+    receive("main/Sterilization_State", "1");
+    refresh();
+    assert(find_text(tank_page, "Sterilization active"));
+    receive("main/Sterilization_State", "0");
     refresh();
     assert(find_text(tank_page, "Tank control") && find_text(tank_page, "Pump target"));
     assert_back_position(tank_page, size);

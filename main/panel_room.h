@@ -2,7 +2,6 @@
 
 #include "panel_heishamon.h"
 #include <math.h>
-#include <string.h>
 
 static inline bool panel_internal_thermostat(const panel_hm_snapshot_t *view)
 {
@@ -25,7 +24,7 @@ static inline bool panel_cv_inputs(const panel_hm_snapshot_t *view,
         f[PANEL_HM_MODE].known && f[PANEL_HM_POWER_STATE].known &&
         f[PANEL_HM_VALVE].known && f[PANEL_HM_VALVE].value == 0 &&
         f[PANEL_HM_DEFROST].known && !f[PANEL_HM_DEFROST].value &&
-        (!view->error_known || !strcmp(view->error, "No error"));
+        !view->fault_blocked;
 }
 
 static inline bool panel_cv_active(const panel_hm_snapshot_t *view,
@@ -114,5 +113,5 @@ static inline bool panel_powerful_ready(const panel_hm_snapshot_t *view, bool st
         f[PANEL_HM_MODE].known && (f[PANEL_HM_MODE].value == 0 || f[PANEL_HM_MODE].value == 4) &&
         f[PANEL_HM_POWERFUL].known && (stop ? f[PANEL_HM_POWERFUL].value > 0 : f[PANEL_HM_POWERFUL].value != 3) &&
         f[PANEL_HM_DEFROST].known && f[PANEL_HM_DEFROST].value == 0 &&
-        (!view->error_known || !strcmp(view->error, "No error"));
+        !view->fault_blocked;
 }

@@ -702,6 +702,86 @@ int main(int argc, char **argv) {
     // Curve scenarios start with an already running compressor, not a restart.
     if (strncmp(scenario,"curve_",6)) feedback("Compressor_Freq","0");
     tick(); assert(sends==0);
+    if (!strcmp(scenario, "reset_replay")) {
+        panel_heishamon_transport_lost();
+        assert(panel_heishamon_receive_mqtt("pump/main/Heatpump_State","1",1,now_ms,true));
+        bool wanted[PANEL_HM_PARAMETER_COUNT];
+        uint64_t ticket=panel_heishamon_http_plan(now_ms,false,wanted);
+        panel_hm_http_update_t error={.parameter=PANEL_HM_ERROR_PARAMETER,.payload="H76",.length=3};
+        assert(panel_heishamon_http_apply(&error,1,ticket,now_ms));
+        panel_hm_snapshot_t view;
+        panel_heishamon_snapshot(now_ms,&view);
+        assert(view.fault_id && !panel_control_reset_fault(view.fault_id,view.mqtt_generation));
+        feedback("Heatpump_State","?");
+        assert(!panel_control_reset_fault(view.fault_id,view.mqtt_generation));
+        tick(); assert(!sends);
+        feedback("Heatpump_State","1");
+        assert(panel_control_reset_fault(view.fault_id,view.mqtt_generation));
+        tick(); expect(0,"SetReset",1);
+        return 0;
+    }
+    if (!strncmp(scenario,"blocked_",8)) {
+        feedback("Error","H76");
+        if (!strcmp(scenario,"blocked_replay")) {
+            panel_heishamon_transport_lost();
+            assert(panel_heishamon_receive_mqtt("pump/main/Error","No error",8,now_ms,true));
+        } else if (!strcmp(scenario,"blocked_expiry")) now_ms+=360001;
+        else feedback("Error","?");
+        feedback("Operating_Mode_State","4"); feedback("Heatpump_State","1");
+        feedback("Defrosting_State","0"); feedback("Force_DHW_State","0");
+        feedback("Sterilization_State","0");
+        panel_control_schedule(PANEL_PLAN_TANK,2);
+        tick(); assert(!sends);
+        feedback("Error","No error");
+        panel_control_schedule(PANEL_PLAN_TANK,2);
+        tick(); expect(0,"SetForceDHW",1);
+        return 0;
+    }
+    if (!strcmp(scenario,"sterilization_replay") || !strcmp(scenario,"sterilization_overlap")) {
+        feedback("Force_DHW_State","0");
+        if (!strcmp(scenario,"sterilization_replay")) {
+            feedback("Sterilization_State","1");
+            assert(panel_heishamon_receive_mqtt("pump/main/Sterilization_State","0",1,now_ms,true));
+            panel_control_schedule(PANEL_PLAN_TANK,2);
+            tick(); assert(!sends);
+        } else {
+            feedback("Sterilization_State","0");
+            feedback("Defrosting_State","1");
+            panel_control_schedule(PANEL_PLAN_TANK,2);
+            tick(); assert(!sends);
+            feedback("Sterilization_State","1");
+        }
+        feedback("Sterilization_State","0");
+        feedback("Defrosting_State","0");
+        tick(); assert(!sends);
+        panel_control_schedule(PANEL_PLAN_TANK,2);
+        tick(); expect(0,"SetForceDHW",1);
+        return 0;
+    }
+    if (!strcmp(scenario, "fault_reset")) {
+        panel_hm_snapshot_t view;
+        assert(panel_heishamon_receive_mqtt("pump/main/Error","H76",3,now_ms,true));
+        panel_heishamon_snapshot(now_ms,&view);
+        assert(!panel_control_reset_fault(view.fault_id,view.mqtt_generation));
+        feedback("Error","H76");
+        panel_heishamon_snapshot(now_ms,&view);
+        assert(panel_control_reset_fault(view.fault_id,view.mqtt_generation));
+        feedback("Error","F12"); tick(); assert(!sends);
+        panel_heishamon_snapshot(now_ms,&view);
+        assert(panel_control_reset_fault(view.fault_id,view.mqtt_generation));
+        assert(panel_heishamon_receive("pump/LWT","Offline",7,now_ms));
+        assert(panel_heishamon_receive("pump/LWT","Online",6,now_ms));
+        feedback("Error","F12"); tick(); assert(!sends);
+        assert(!panel_control_reset_fault(view.fault_id,view.mqtt_generation));
+        panel_heishamon_snapshot(now_ms,&view);
+        assert(panel_control_reset_fault(view.fault_id,view.mqtt_generation));
+        tick(); expect(0,"SetReset",1);
+        assert(state().reset_status==RESET_WAITING);
+        now_ms+=30001; tick(); assert(state().reset_status==RESET_UNCONFIRMED);
+        now_ms+=60000; tick(); assert(sends==1);
+        feedback("Error","No error"); tick(); assert(state().reset_status==RESET_IDLE);
+        return 0;
+    }
     if (!strncmp(scenario, "target_retry", 12)) {
         const char *topic = "sensors/room/target_temperature";
         assert(panel_target_select(topic));
@@ -932,7 +1012,9 @@ SCENARIOS = ("dispatch_manual", "reconnect_running", "reconnect_paused",
              "guard_goal", "guard_restore", "offline_goal",
              "idle", "cycle_ui_follows", "peak_while_busy", "follower_observes_peak", "cv_independent", "cv_preempts_pending",
              "missing_delta_cv", "external_off", "external_power_off", "follower", "minimum", "rapid_goals", "timeout", "handover", "offline", "disable",
-             "func_cv_on", "func_cv_off", "func_cv_on_both_off", "func_cv_off_only", "func_tank_off_cv", "func_tank_on_cv",
+             "reset_replay", "blocked_replay", "blocked_expiry", "blocked_invalid",
+             "sterilization_replay", "sterilization_overlap",
+             "fault_reset", "func_cv_on", "func_cv_off", "func_cv_on_both_off", "func_cv_off_only", "func_tank_off_cv", "func_tank_on_cv",
              "func_tank_off_only", "func_tank_on_both_off", "func_tank_on_cool", "func_tank_off_cool", "func_tank_on_auto", "func_tank_off_auto",
              "func_follower_tank_off", "func_follower_cv_on", "auto_cv_without_tank", "manual_cv_pause")
 with tempfile.TemporaryDirectory(prefix="heisha-tank-control-") as temporary:

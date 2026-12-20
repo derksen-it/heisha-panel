@@ -1,8 +1,10 @@
 #pragma once
 
 #include <stdint.h>
+#include <sys/time.h>
 #ifdef ESP_PLATFORM
 #include "esp_timer.h"
+#include "panel_wifi.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
@@ -36,3 +38,13 @@ static inline uint64_t panel_now_ms(void)
     return (uint64_t)time.tv_sec * 1000 + (uint64_t)time.tv_nsec / 1000000;
 }
 #endif
+
+static inline uint64_t panel_utc_now_ms(void)
+{
+#ifdef ESP_PLATFORM
+    if (!panel_time_synchronized()) return 0;
+#endif
+    struct timeval tv;
+    if (gettimeofday(&tv, NULL) || tv.tv_sec < 1704067200) return 0;
+    return (uint64_t)tv.tv_sec * 1000 + tv.tv_usec / 1000;
+}

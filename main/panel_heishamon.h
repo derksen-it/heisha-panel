@@ -23,6 +23,7 @@ typedef enum {
     PANEL_HM_HEATING_MODE, PANEL_HM_ZONE_REQUEST,
     PANEL_HM_ZONE_SENSOR,
     PANEL_HM_HEATING_CONTROL, PANEL_HM_QUIET, PANEL_HM_POWERFUL, PANEL_HM_TANK_DELTA, PANEL_HM_FORCE_DHW,
+    PANEL_HM_STERILIZATION,
     PANEL_HM_FIELD_COUNT,
 } panel_hm_field_t;
 
@@ -89,12 +90,17 @@ typedef struct {
     panel_hm_counter_reading_t counters[PANEL_HM_COUNTER_COUNT];
     panel_hm_power_source_t power_source;
     panel_hm_reading_t delta_t, curve_correction;
-    bool error_known;
+    bool error_known, error_replay, fault_blocked, live_mqtt_feedback;
+    uint64_t sterilization_revision;
+    uint64_t fault_id, fault_since_utc;
     char error[12];
     bool cop_known;
     float cop;
     panel_hm_reading_t electrical_power, thermal_power;
 } panel_hm_snapshot_t;
+
+/* The retained timestamp is metadata only. It never asserts or clears a pump fault. */
+bool panel_fault_sync(uint64_t now_ms, uint64_t utc_ms, char value[16]);
 
 /* Configure before starting the broker; resets the bounded current-value model. */
 bool panel_heishamon_configure(const char *prefix, uint64_t stale_ms);

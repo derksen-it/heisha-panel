@@ -32,7 +32,7 @@ static PANEL_EXTERNAL_BSS struct {
     panel_hm_reading_t fields[PANEL_HM_FIELD_COUNT];
     panel_hm_counter_reading_t counters[PANEL_HM_COUNTER_COUNT];
     bool offline, unavailable, extra_seen, legacy_seen, error_known, power_epoch_known;
-    uint64_t function_revision;
+    uint64_t function_revision, sterilization_revision;
     bool cv_was_off;
     uint64_t cv_warmup_until, cv_warmup_utc, pending_warmup_utc;
     uint64_t pending_warmup_since;
@@ -43,8 +43,15 @@ static PANEL_EXTERNAL_BSS struct {
     } brake;
     uint64_t power_epoch_ms;
     uint64_t error_ms;
+    struct {
+        char code[4], peer_code[4];
+        uint64_t id, first_ms, utc, peer_utc;
+        uint64_t boundary_ms;
+        bool has_boundary;
+    } fault;
     bool mqtt_received, mqtt_offline, mqtt_unavailable, http_received, http_failed;
-    uint64_t mqtt_ms, http_ms;
+    uint64_t mqtt_ms, http_ms, live_mqtt_ms;
+    bool live_mqtt_received;
     char error[12];
     struct {
         uint64_t revision, http_attempt_ms;
@@ -88,6 +95,7 @@ static const panel_hm_definition_t definitions[PANEL_HM_PARAMETER_COUNT] = {
     [PANEL_HM_HEATING_CONTROL] = {"main/Heating_Control", "TOP139", 0, 1, true},
     [PANEL_HM_QUIET] = {"main/Quiet_Mode_Level", "TOP18", 0, 3, true},
     [PANEL_HM_POWERFUL] = {"main/Powerful_Mode_Time", "TOP17", 0, 3, true},
+    [PANEL_HM_STERILIZATION] = {"main/Sterilization_State", "TOP69", 0, 1, true},
     [PANEL_HM_FORCE_DHW] = {"main/Force_DHW_State", "TOP2", 0, 1, true},
     [PANEL_HM_TANK_DELTA] = {"main/DHW_Heat_Delta", "TOP22", -12, -2, true},
     [PANEL_HM_FIELD_COUNT + 0] = {"main/Operations_Hours", "TOP11", 0, 0, true},
@@ -888,6 +896,72 @@ bool panel_cv_warmup_sync(uint64_t now_ms, uint64_t utc_ms, uint64_t *deadline)
     return ready;
 }
 
+static void observe_fault(const char *code, uint64_t now_ms)
+{
+    if (!strcmp(code, "No error")) {
+        memset(&model.fault, 0, sizeof(model.fault));
+        model.fault.has_boundary = true;
+        model.fault.boundary_ms = now_ms;
+    } else if (strcmp(model.fault.code, code)) {
+        if (model.fault.id) {
+            model.fault.has_boundary = true;
+            model.fault.boundary_ms = now_ms;
+        }
+        memcpy(model.fault.code, code, 4);
+        model.fault.id = revision;
+        model.fault.first_ms = now_ms;
+        model.fault.utc = 0;
+    }
+}
+
+static void receive_fault_time(const char *data, size_t length)
+{
+    if (!length) {
+        model.fault.peer_utc = 0;
+        return;
+    }
+    if (length != 14 || data[3] != ',' ||
+        (data[0] != 'H' && data[0] != 'F') ||
+        !isxdigit((unsigned char)data[1]) || !isxdigit((unsigned char)data[2])) return;
+    uint64_t utc = 0;
+    for (size_t i = 4; i < length; ++i) {
+        if (data[i] < '0' || data[i] > '9') return;
+        utc = utc * 10 + data[i] - '0';
+    }
+    if (utc < 1704067200) return;
+    memcpy(model.fault.peer_code, data, 3);
+    model.fault.peer_utc = utc;
+}
+
+// Use elapsed time if the clock synchronized after the first observation.
+// Never attach an old retained timestamp to a recurrence after a known clear.
+static void resolve_fault_time(uint64_t now_ms, uint64_t utc_ms)
+{
+    if (!utc_ms || now_ms < model.fault.first_ms) return;
+    uint64_t elapsed = now_ms - model.fault.first_ms;
+    if (!model.fault.utc && utc_ms > elapsed) model.fault.utc = (utc_ms - elapsed) / 1000;
+    uint64_t peer = model.fault.peer_utc;
+    if (!peer || peer >= model.fault.utc || strcmp(model.fault.peer_code, model.fault.code)) return;
+    if (model.fault.has_boundary && now_ms >= model.fault.boundary_ms &&
+        peer * 1000 + (now_ms - model.fault.boundary_ms) + 999 < utc_ms) return;
+    model.fault.utc = peer;
+}
+
+bool panel_fault_sync(uint64_t now_ms, uint64_t utc_ms, char value[16])
+{
+    pthread_mutex_lock(&mutex);
+    bool ready = model.error_known && !model.tracking[PANEL_HM_ERROR_PARAMETER].replay &&
+                 now_ms >= model.error_ms && now_ms - model.error_ms <= stale_ms;
+    value[0] = 0;
+    if (model.fault.id) {
+        resolve_fault_time(now_ms, utc_ms);
+        if (!model.fault.utc || model.fault.utc > UINT32_MAX) ready = false;
+        else snprintf(value, 16, "%.3s,%u", model.fault.code, (unsigned)model.fault.utc);
+    }
+    pthread_mutex_unlock(&mutex);
+    return ready;
+}
+
 static bool receive_locked(const char *name, const void *payload, size_t length, uint64_t now_ms, bool http, bool replay)
 {
     int field = -1, counter = -1;
@@ -917,7 +991,7 @@ static bool receive_locked(const char *name, const void *payload, size_t length,
             model.offline = true;
             model.mqtt_offline = true;
             if (!model.brake.confirmed) clear_brake();
-            model.mqtt_received = false;
+            model.mqtt_received = model.live_mqtt_received = false;
             powerful_edit = 0;
             clear_readings();
         } else if (text_valid && !strcmp(text, "Online")) {
@@ -930,6 +1004,12 @@ static bool receive_locked(const char *name, const void *payload, size_t length,
         goto done;
     }
     if (model.mqtt_offline && !http) goto done;  // Require a new Online after an explicit Offline.
+    // A retained TOP69 cannot establish whether a cycle is running now.
+    // Leave the field due for HTTP refresh until current feedback arrives.
+    if (replay && field == PANEL_HM_STERILIZATION) goto done;
+    // A subscription replay must never replace a newer live error or a confirmed clear.
+    if (error && replay && model.tracking[PANEL_HM_ERROR_PARAMETER].source != SOURCE_NONE &&
+        !model.tracking[PANEL_HM_ERROR_PARAMETER].replay) goto done;
     unsigned parameter = error ? PANEL_HM_ERROR_PARAMETER :
         counter >= 0 ? PANEL_HM_FIELD_COUNT + (unsigned)counter : (unsigned)field;
     model.tracking[parameter].revision = ++revision;
@@ -954,6 +1034,7 @@ static bool receive_locked(const char *name, const void *payload, size_t length,
              isxdigit((unsigned char)text[1]) && isxdigit((unsigned char)text[2])));
         if (model.error_known) {
             memcpy(model.error, text, strlen(text) + 1);
+            if (!replay) observe_fault(text, now_ms);
         }
     } else {
         panel_hm_reading_t *reading = &model.fields[field];
@@ -972,6 +1053,8 @@ static bool receive_locked(const char *name, const void *payload, size_t length,
             model.power_epoch_ms = now_ms;
             model.power_epoch_known = true;
         }
+        if (field == PANEL_HM_STERILIZATION && known && value == 1)
+            model.sterilization_revision = revision;
         reading->known = known;
         reading->value = value;
         reading->updated_ms = now_ms;
@@ -985,6 +1068,11 @@ static bool receive_locked(const char *name, const void *payload, size_t length,
             else if (model.brake.confirmed || value != model.brake.previous) clear_brake();
         }
         if (field == PANEL_HM_MODE || field == PANEL_HM_POWER_STATE) track_cv_start(now_ms, replay);
+    }
+    if (!http && !replay && (error ? model.error_known :
+        counter >= 0 ? model.counters[counter].known : model.fields[field].known)) {
+        model.live_mqtt_received = true;
+        model.live_mqtt_ms = now_ms;
     }
 done:
     return true;
@@ -1027,6 +1115,12 @@ bool panel_heishamon_receive_mqtt(const char *topic, const void *payload, size_t
     if (!topic || (!payload && length)) return false;
     if (pthread_mutex_lock(&mutex) != 0) return false;
     char goal_topic[PANEL_HEISHAMON_PREFIX_MAX + 48];
+    snprintf(goal_topic, sizeof(goal_topic), "heisha_panel/%s/fault_since", prefix);
+    if (!strcmp(topic, goal_topic)) {
+        receive_fault_time(payload, length);
+        pthread_mutex_unlock(&mutex);
+        return true;
+    }
     snprintf(goal_topic, sizeof(goal_topic), "heisha_panel/%s/cv_before_brake", prefix);
     if (!strcmp(topic, goal_topic)) {
         receive_brake(payload, length, replay);
@@ -1111,6 +1205,7 @@ uint64_t panel_heishamon_http_plan(uint64_t now_ms, bool force, bool wanted[PANE
             model.fields[i].known && stale_ms >= 60000) refresh_ms -= 5000;
         bool recent = model.tracking[i].source != SOURCE_NONE && now_ms >= updated(i) &&
                       now_ms - updated(i) < refresh_ms;
+        if (i == PANEL_HM_ERROR_PARAMETER && model.tracking[i].replay) recent = false;
         bool attempted = model.tracking[i].http_attempted && now_ms >= model.tracking[i].http_attempt_ms &&
                          now_ms - model.tracking[i].http_attempt_ms < stale_ms;
         wanted[i] = force || (!recent && !attempted);
@@ -1201,6 +1296,10 @@ void panel_heishamon_snapshot(uint64_t now_ms, panel_hm_snapshot_t *snapshot)
     if (pthread_mutex_lock(&mutex) != 0) return;
     snapshot->mqtt_generation = model.mqtt_generation;
     snapshot->function_revision = model.function_revision;
+    snapshot->sterilization_revision = model.sterilization_revision;
+    snapshot->live_mqtt_feedback = model.live_mqtt_received && fresh(now_ms, model.live_mqtt_ms);
+    // Expiry, malformed telemetry and retained clears cannot end an incident.
+    snapshot->fault_blocked = model.fault.id != 0;
     snapshot->cv_warming_up = cv_warming_up(now_ms);
     snapshot->mqtt_status = model.mqtt_unavailable ? PANEL_HM_UNAVAILABLE :
         model.mqtt_offline ? PANEL_HM_OFFLINE : !model.mqtt_received ? PANEL_HM_WAITING :
@@ -1231,7 +1330,16 @@ void panel_heishamon_snapshot(uint64_t now_ms, panel_hm_snapshot_t *snapshot)
         for (int i = PANEL_HM_HEAT_IN; i <= PANEL_HM_COOL_OUT; ++i) snapshot->fields[i].known = false;
     }
     snapshot->error_known = model.error_known && fresh(now_ms, model.error_ms);
-    if (snapshot->error_known) memcpy(snapshot->error, model.error, sizeof(snapshot->error));
+    if (snapshot->error_known) {
+        snapshot->fault_blocked |= strcmp(model.error, "No error") != 0;
+        memcpy(snapshot->error, model.error, sizeof(snapshot->error));
+        snapshot->error_replay = model.tracking[PANEL_HM_ERROR_PARAMETER].replay;
+        if (!snapshot->error_replay) {
+            if (model.fault.id && !model.fault.utc) resolve_fault_time(now_ms, panel_utc_now_ms());
+            snapshot->fault_id = model.fault.id;
+            snapshot->fault_since_utc = model.fault.utc;
+        }
+    }
     panel_hm_reading_t *fields = snapshot->fields;
     if (fields[PANEL_HM_FLOW_TEMP].known && fields[PANEL_HM_RETURN_TEMP].known) {
         snapshot->delta_t = fields[PANEL_HM_FLOW_TEMP];
@@ -1296,7 +1404,7 @@ void panel_heishamon_transport_lost(void)
     for (size_t i = 0; i < target_model.count; ++i) target_model.sensors[i].temperature.known = false;
     model.unavailable = true;
     model.mqtt_unavailable = true;
-    model.mqtt_received = false;
+    model.mqtt_received = model.live_mqtt_received = false;
     model.availability_revision = ++revision;
     model.mqtt_generation = model.availability_revision;
     for (unsigned i = 0; i < PANEL_HM_PARAMETER_COUNT; ++i)

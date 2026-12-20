@@ -153,12 +153,24 @@ the target in tenths of a degree and the previous offset in K. For example,
 for the pump to confirm the return offset before restarting heating.
 The master clears the message after use or cancellation.
 
+## Fault reporting
+
+HeishaMon supplies the code on `<prefix>/main/Error`. The master shares
+the current [fault’s first observation](controls.md#heat-pump-faults) on
+`heisha_panel/<prefix>/fault_since`, for example `H76,1797728400`. The
+number is a UTC Unix timestamp in seconds. A new panel can recover the
+time from the broker when the code matches. The master clears the retained
+value on **No error**. If all panels restart and the broker loses its
+retained value, the next observation starts a new timestamp.
+
 ## Pump commands
 
 Enable the command subscription in HeishaMon. The panel sends commands
 under `<prefix>/commands/` at QoS 0 without retention. Check the reported
 pump state after a change. Confirmation requires fresh matching MQTT
-feedback. Reconnecting does not repeat old commands, though [Auto](curve.md)
+feedback. A confirmed **Reset controller** sends `SetReset` with payload `1`
+once. The fault display follows fresh HeishaMon readings over MQTT or HTTP.
+Reconnecting does not repeat old commands, though [Auto](curve.md)
 can act again when its conditions are met.
 
 ## Check missing readings

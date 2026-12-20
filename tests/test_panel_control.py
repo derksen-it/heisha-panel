@@ -25,6 +25,7 @@ HARNESS = r'''
 #include "panel_control.h"
 #include "panel_heishamon.h"
 #include "panel_settings.h"
+#include "panel_time.h"
 void panel_settings_sync_receive(const char *topic, const void *payload, size_t length, bool replay)
 { (void)topic; (void)payload; (void)length; (void)replay; }
 void panel_settings_sync_tick(bool master, bool (*publish)(const char *, const char *))
@@ -44,8 +45,16 @@ int main(void) {
     char line[128];
     while (fgets(line, sizeof(line), stdin)) {
         if (!strncmp(line, "quit", 4)) break;
+        static uint64_t incident, session;
+        if (!strncmp(line, "observe", 7)) {
+            panel_hm_snapshot_t model;
+            panel_heishamon_snapshot(panel_now_ms(), &model);
+            incident = model.fault_id;
+            session = model.mqtt_generation;
+        }
         int action, value;
         bool ok = true;
+        if (!strncmp(line, "reset", 5)) ok = panel_control_reset_fault(incident, session);
         if (sscanf(line, "request %d %d", &action, &value) == 2)
             ok = panel_control_request((panel_cv_action_t)action, value);
         if (sscanf(line, "timer %d", &value) == 1) panel_control_schedule(PANEL_PLAN_CV, value);
@@ -177,7 +186,60 @@ class ControlTest(unittest.TestCase):
         self.wait(lambda state: state["busy"] and "Waiting" in state["message"])
         return message
 
+    def test_reset_requires_current_fault_and_never_retries(self):
+        self.command("observe")
+        self.assertFalse(self.command("reset")["ok"])
+        self.feedback("Error", "H76")
+        self.command("observe")
+        self.assertTrue(self.command("reset")["ok"])
+        self.assertFalse(self.command("reset")["ok"])
+        msg = self.messages.get(timeout=3)
+        self.assertEqual((msg.topic, msg.payload, msg.retain, msg.qos),
+                         ("panel_test/commands/SetReset", b"1", False, 0))
+        self.feedback("Error", "H76")
+        self.assert_no_commands()
+        self.feedback("Error", "No error")
+        self.feedback("Error", "H76")
+        self.assertFalse(self.command("reset")["ok"])
+        self.command("observe")
+        self.feedback("Error", "F12")
+        self.assertFalse(self.command("reset")["ok"])
+        self.command("observe")
+        self.feedback("Error", "No error")
+        self.assertFalse(self.command("reset")["ok"])
+        self.assert_no_commands()
+
+    def test_sterilization_skips_force_without_replaying_it(self):
+        self.feedback("Defrosting_State", "0")
+        self.feedback("Force_DHW_State", "0")
+        self.feedback("Sterilization_State", "1")
+        self.assertFalse(self.command("request 8 1")["ok"])
+        self.command("tank_timer 2")
+        self.assert_no_commands()
+        self.feedback("Sterilization_State", "0")
+        self.assert_no_commands()
+        self.request(8, 1, "SetForceDHW")
+        self.feedback("Force_DHW_State", "1")
+        self.wait(lambda state: not state["busy"])
+        self.feedback("Sterilization_State", "1")
+        self.request(8, 0, "SetForceDHW")
+        self.feedback("Force_DHW_State", "0")
+        self.wait(lambda state: not state["busy"])
+
+    def test_sterilization_discards_delayed_force(self):
+        self.feedback("Force_DHW_State", "0")
+        self.feedback("Sterilization_State", "0")
+        self.feedback("Defrosting_State", "1")
+        self.command("tank_timer 2")
+        self.assert_no_commands()
+        self.feedback("Sterilization_State", "1")
+        self.assert_no_commands()
+        self.feedback("Sterilization_State", "0")
+        self.feedback("Defrosting_State", "0")
+        self.assert_no_commands()
+
     def test_timers_cancel_independently_during_defrost(self):
+        self.feedback("Sterilization_State", "0")
         for cancel, expected, value, feedback in (
                 ("timer 0", "SetForceDHW", "1", "Force_DHW_State"),
                 ("tank_timer 0", "SetQuietMode", "2", "Quiet_Mode_Level")):
@@ -195,6 +257,7 @@ class ControlTest(unittest.TestCase):
             self.assert_no_commands()
 
     def test_both_timers_survive_missing_feedback_until_handover(self):
+        self.feedback("Sterilization_State", "0")
         self.feedback("Defrosting_State", "1")
         self.feedback("Force_DHW_State", "0")
         self.command("timer 2")
@@ -218,6 +281,8 @@ class ControlTest(unittest.TestCase):
         self.feedback("Defrosting_State", "0")
         self.assertFalse(self.command("request 8 1")["ok"])
         self.feedback("Force_DHW_State", "0")
+        self.assertFalse(self.command("request 8 1")["ok"])
+        self.feedback("Sterilization_State", "0")
         self.feedback("Operating_Mode_State", "0")
         self.assertFalse(self.command("request 8 1")["ok"])
         self.feedback("Operating_Mode_State", "4")

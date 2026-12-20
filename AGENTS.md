@@ -85,6 +85,22 @@ only if the user explicitly requests it.
   C6 version mismatch and RPC timeouts. The C6 firmware was unchanged.
   These tests did not verify Bluetooth, HeishaMon HTTP reads or OTA on P4.
 
+## Fault reporting and manual reset
+
+- TOP44 carries a code without an occurrence time. Track one incident in RAM
+  from the first non-replayed observation. Keep it through expiry and transport
+  loss. A different code or confirmed No error ends that incident.
+- The master shares retained runtime metadata on
+  `heisha_panel/<prefix>/fault_since` as code,comma,10-digit UTC Unix seconds.
+  Clear on confirmed No error. Metadata never authorizes or confirms a reset.
+- Show a new incident once on the dashboard. Bind the explicit reset confirmation
+  to the incident and MQTT session. Send SetReset=1 once, QoS 0, non-retained.
+  Never retry or persist reset requests. Do not clear the code on publication,
+  compressor activity, stale telemetry or a retained No error replay.
+  Keep automatic fault guards active until a valid non-replayed clear.
+  Reset requires fresh valid non-replayed MQTT telemetry in this session,
+  even when the fault code is available over HTTP.
+
 ## Default for all current and future settings
 
 - Settings may be hidden. A hidden setting has no panel UI control and follows
@@ -220,6 +236,11 @@ only if the user explicitly requests it.
   missed target newer than the last recorded occurrence.
   Force DHW uses SetForceDHW and TOP2 feedback. Require active DHW and
   normal fault and defrost guards. Never gate Force DHW on temperature.
+  Require known inactive Sterilization_State (TOP69) for manual and timed
+  starts. Ignore TOP69 subscription replay and allow fresh HTTP or MQTT
+  feedback. Discard pending Force DHW timers even if a sterilization cycle
+  starts and ends between control ticks. Preserve
+  manual cancellation and independent tank target changes.
 - Each slot includes a required copy group marker. Use `-` for independent
   entries or one of `A`–`Z`, `a`, `b` for two or more linked days with
   identical times, targets and options. Never infer links from matching values.

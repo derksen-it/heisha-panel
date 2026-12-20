@@ -14,10 +14,8 @@
 #include "mosq_broker.h"
 #endif
 #include <stdio.h>
-#include <sys/time.h>
 #ifdef ESP_PLATFORM
 #include "esp_log.h"
-#include "panel_wifi.h"
 #define MQTT_LOG(...) ESP_LOGI("panel_mqtt", __VA_ARGS__)
 #else
 #define MQTT_LOG(...) do { fprintf(stderr, "MQTT "); fprintf(stderr, __VA_ARGS__); fputc('\n', stderr); } while (0)
@@ -82,10 +80,10 @@ typedef struct {
     uint64_t generation, retry_after;
     char last[16];
     bool sent;
-} room_publication_t;
+} runtime_publication_t;
 
 // Refresh each retained value independently when the master changes.
-static void publish_room_value(room_publication_t *cache, uint64_t generation,
+static void publish_runtime_value(runtime_publication_t *cache, uint64_t generation,
                                const char *key, const char *value)
 {
     uint64_t now = panel_now_ms();
@@ -105,41 +103,34 @@ static void publish_room_value(room_publication_t *cache, uint64_t generation,
     } else cache->retry_after = now + 5000;
 }
 
-static void publish_room_state(void)
+static void publish_runtime_state(void)
 {
-    static room_publication_t temperature, brake;
+    static runtime_publication_t temperature, brake, fault;
+    char value[sizeof(temperature.last)] = "";
+    bool fault_ready = panel_fault_sync(panel_now_ms(), panel_utc_now_ms(), value);
     panel_master_snapshot_t owner;
     panel_master_snapshot(&owner);
     if (!owner.master) return;
     panel_room_control_input_t room;
     panel_room_control_input(&room);
     if (room.curve_sync_pending) return;
-    char value[sizeof(temperature.last)] = "";
+    if (fault_ready) publish_runtime_value(&fault, owner.generation, "fault_since", value);
+    value[0] = 0;
     if (room.temperature.known)
         snprintf(value, sizeof(value), "%.1f", (double)room.temperature.value);
-    publish_room_value(&temperature, owner.generation, "room_temperature", value);
+    publish_runtime_value(&temperature, owner.generation, "room_temperature", value);
     value[0] = 0;
     if (room.brake_saved)
         snprintf(value, sizeof(value), "%d,%d%s", (int)lroundf(room.target.value * 10),
                  room.before_brake, room.return_pending ? ",r" : "");
-    publish_room_value(&brake, owner.generation, "cv_before_brake", value);
-}
-
-static uint64_t utc_now_ms(void)
-{
-#ifdef ESP_PLATFORM
-    if (!panel_time_synchronized()) return 0;
-#endif
-    struct timeval tv;
-    if (gettimeofday(&tv, NULL) || tv.tv_sec < 1704067200) return 0;
-    return (uint64_t)tv.tv_sec * 1000 + tv.tv_usec / 1000;
+    publish_runtime_value(&brake, owner.generation, "cv_before_brake", value);
 }
 
 static void sync_cv_warmup(void)
 {
     static uint64_t generation, last, retry_after;
     uint64_t now = panel_now_ms(), deadline;
-    if (!panel_cv_warmup_sync(now, utc_now_ms(), &deadline)) return;
+    if (!panel_cv_warmup_sync(now, panel_utc_now_ms(), &deadline)) return;
     panel_master_snapshot_t owner;
     panel_master_snapshot(&owner);
     if (!owner.master || (generation == owner.generation && last == deadline) || now < retry_after) return;
@@ -160,7 +151,7 @@ void panel_mqtt_broker_tick(void)
 {
     panel_settings_sync_tick(panel_master_can_heat(), panel_mqtt_publish_target);
     sync_cv_warmup();
-    publish_room_state();
+    publish_runtime_state();
     panel_room_meter_publish(panel_now_ms(), panel_mqtt_publish_target);
     panel_control_broker_tick();
 }

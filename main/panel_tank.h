@@ -1,7 +1,6 @@
 #pragma once
 
 #include "panel_heishamon.h"
-#include <string.h>
 
 static inline bool panel_mode_has_tank(int mode)
 {
@@ -15,15 +14,26 @@ static inline bool panel_tank_on(const panel_hm_snapshot_t *view)
            fields[PANEL_HM_POWER_STATE].known && fields[PANEL_HM_POWER_STATE].value == 1;
 }
 
-static inline bool panel_force_dhw_allowed(const panel_hm_snapshot_t *view)
+static inline bool panel_tank_control_allowed(const panel_hm_snapshot_t *view)
 {
     return view->mqtt_status == PANEL_HM_LIVE && panel_tank_on(view) &&
            view->fields[PANEL_HM_DEFROST].known && view->fields[PANEL_HM_DEFROST].value == 0 &&
-           (!view->error_known || !strcmp(view->error, "No error"));
+           !view->fault_blocked;
+}
+
+static inline bool panel_sterilizing(const panel_hm_snapshot_t *view)
+{
+    return view->fields[PANEL_HM_STERILIZATION].known && view->fields[PANEL_HM_STERILIZATION].value == 1;
+}
+
+static inline bool panel_force_dhw_allowed(const panel_hm_snapshot_t *view, bool start)
+{
+    const panel_hm_reading_t *state = &view->fields[PANEL_HM_STERILIZATION];
+    return panel_tank_control_allowed(view) && (!start || (state->known && state->value == 0));
 }
 
 /* Autonomous target changes also require a known pump setpoint. */
 static inline bool panel_tank_write_allowed(const panel_hm_snapshot_t *view)
 {
-    return panel_force_dhw_allowed(view) && view->fields[PANEL_HM_TANK_TARGET].known;
+    return panel_tank_control_allowed(view) && view->fields[PANEL_HM_TANK_TARGET].known;
 }

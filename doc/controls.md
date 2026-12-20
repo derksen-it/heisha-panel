@@ -23,6 +23,35 @@ A dimmed button means the control is unavailable. Check the connection
 indicators, the pump's operating mode, defrost status and any reported
 fault. Use the Panasonic controller for cooling and automatic mode selection.
 
+## Heat pump faults
+
+When HeishaMon reports a fault, the dashboard opens **Heat pump fault**.
+If you are editing settings, finish and return to the dashboard first.
+Tap the fault card to return to the dashboard without resetting the pump.
+Tap the underlined code to open the screen again.
+
+**First seen** is the local time a panel first observed the code. HeishaMon
+does not supply the time of the original fault. A code can remain visible
+while the compressor runs.
+
+**Before resetting, check for faults in the Panasonic app, on the heat pump
+display and on your thermostat.** Check each device you have and review
+the error history on the Panasonic controller.
+
+After resolving the cause, tap **Reset controller** and check the code.
+Tap **Confirm reset** to send a fault reset request to the Panasonic heat
+pump controller. The pump may resume operation. Tap **Cancel**
+to return to the fault screen without sending a command. The confirmation
+expires after 30 seconds. Reset requires live MQTT and a current fault
+reading. A change of fault or connection cancels the confirmation.
+After reconnecting, wait for fresh MQTT data before confirming a reset.
+
+The panel sends the reset once. The screen closes automatically when
+HeishaMon reports **No error**. **Reset unconfirmed** means the panel could not
+verify the result within 30 seconds or lost its connection. Check the
+controller before trying again. Contact your installer if the fault persists
+or returns.
+
 ## Room target
 
 1. [Select a room sensor](setup.md#use-a-switchbot-meter-plus) or
@@ -142,6 +171,13 @@ Use **TANK → Force DHW** to request hot water heating now or to cancel
 the request. TANK must already be on. The switch shows pump feedback and
 is disabled while control is unavailable. The pump decides whether to heat.
 While Force DHW is active, tank regulation uses the full tank target.
+
+Starting Force DHW requires confirmation that sterilization is inactive.
+During sterilization, TANK shows **Sterilization active** and skips scheduled
+Force DHW starts. They do not run later when the cycle ends. You can still
+cancel an existing Force DHW request. A scheduled tank target applies
+independently. After connecting, the panel waits for a current sterilization
+status from HeishaMon before enabling Force DHW.
 
 ### Weekly tank schedule
 

@@ -8,7 +8,10 @@ typedef enum {
     PANEL_CV_COMFORT, PANEL_CV_EFFICIENCY, PANEL_CV_QUIET, PANEL_CV_POWERFUL,
     PANEL_CV_SHIFT, PANEL_CV_HEATING, PANEL_CV_TANK_TARGET, PANEL_CV_POWER, PANEL_CV_FORCE_DHW,
 } panel_cv_action_t;
+typedef enum { RESET_IDLE, RESET_QUEUED, RESET_WAITING, RESET_UNCONFIRMED } panel_reset_status_t;
+bool panel_control_reset_fault(uint64_t fault_id, uint64_t session);
 typedef struct {
+    panel_reset_status_t reset_status;
     bool available, busy, cv_busy, curve_pending, tank_control;
     bool tank_pending, tank_failed, tank_heating;
     bool functions_known, cv_on, tank_on;

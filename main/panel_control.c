@@ -15,6 +15,10 @@
 
 static pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
 static bool tank_control_enabled;
+static struct {
+    panel_reset_status_t status;
+    uint64_t id, session, deadline;
+} fault_reset;
 typedef enum { CYCLE_NONE, CYCLE_STOP, CYCLE_RETURN, CYCLE_START } cycle_action_t;
 #define CV_RETRY_MS 30000
 #define BRAKE_MAX_ATTEMPTS 3
@@ -82,7 +86,7 @@ static void discard_powerful_edit(void)
 // Do not carry outstanding actions across a lease change or broker reconnect.
 static struct timed_plan {
     atomic_uint options;
-    uint64_t deadline, owner, session;
+    uint64_t deadline, owner, session, sterilization_revision;
 } timed[PANEL_PLAN_COUNT];
 
 void panel_control_schedule(panel_schedule_kind_t kind, uint16_t options)
@@ -99,13 +103,15 @@ void panel_control_schedule(panel_schedule_kind_t kind, uint16_t options)
     panel_master_snapshot(&master);
     panel_hm_snapshot_t view;
     panel_heishamon_snapshot(panel_now_ms(), &view);
-    if (master.master && view.mqtt_status == PANEL_HM_LIVE) {
+    if (master.master && view.mqtt_status == PANEL_HM_LIVE &&
+        !(kind == PANEL_PLAN_TANK && panel_sterilizing(&view))) {
         if (kind == PANEL_PLAN_CV &&
             (panel_option(options, PLAN_BOOST) || panel_option(options, PLAN_QUIET) > PLAN_OFF))
             discard_powerful_edit();
         plan->deadline = panel_now_ms() + 60000;
         plan->owner = master.generation;
         plan->session = view.mqtt_generation;
+        plan->sterilization_revision = view.sterilization_revision;
         atomic_store(&plan->options, options);
     } else atomic_store(&plan->options, 0);
     pthread_mutex_unlock(&mutex);
@@ -199,11 +205,11 @@ static bool cv_command_parameters(panel_cv_action_t action, int value,
     return false;
 }
 
-static bool cv_supported(panel_cv_action_t action, panel_hm_field_t field,
+static bool cv_supported(panel_cv_action_t action, panel_hm_field_t field, int value,
                          const panel_hm_snapshot_t *view)
 {
     if (view->mqtt_status != PANEL_HM_LIVE || !view->fields[field].known) return false;
-    if (action == PANEL_CV_FORCE_DHW) return panel_force_dhw_allowed(view);
+    if (action == PANEL_CV_FORCE_DHW) return panel_force_dhw_allowed(view, value != 0);
     if (action == PANEL_CV_SHIFT)
         return view->fields[PANEL_HM_ZONE_SENSOR].known && view->fields[PANEL_HM_ZONE_SENSOR].value == 0 &&
                view->fields[PANEL_HM_HEATING_MODE].known && view->fields[PANEL_HM_HEATING_MODE].value == 0;
@@ -261,7 +267,7 @@ static bool queue_request(panel_cv_action_t action, int value, const panel_hm_sn
     panel_hm_field_t field;
     const char *command;
     if (!cv_command_parameters(action, value, &field, &command) || !request.available ||
-        !cv_supported(action, field, view)) return false;
+        !cv_supported(action, field, value, view)) return false;
     panel_master_snapshot_t master;
     panel_master_snapshot(&master);
     if (action == PANEL_CV_HEATING && !(function_change.active && function_change.tank) && !master.master) return false;
@@ -407,7 +413,7 @@ static bool edit_curve(int value, const panel_hm_snapshot_t *view)
     panel_room_control_input_t room;
     panel_room_control_input(&room);
     if (room.curve_auto || !request.available || value < -5 || value > 5 || !view->curve_correction.known ||
-        !cv_supported(PANEL_CV_SHIFT, PANEL_HM_ZONE_REQUEST, view)) return false;
+        !cv_supported(PANEL_CV_SHIFT, PANEL_HM_ZONE_REQUEST, value, view)) return false;
     bool immediate = !function_change.active && request.phase == CV_IDLE && !curve_edit.pending;
     remember_curve_edit(value, view);
     if (immediate) {
@@ -473,6 +479,56 @@ bool panel_control_adjust_curve(int step)
     return allowed;
 }
 
+static bool reset_pending(void)
+{
+    return fault_reset.status == RESET_QUEUED || fault_reset.status == RESET_WAITING;
+}
+
+static bool reset_matches(const panel_hm_snapshot_t *view, uint64_t id, uint64_t session)
+{
+    return id && view->fault_id == id && view->mqtt_generation == session &&
+           view->live_mqtt_feedback && request.available;
+}
+
+bool panel_control_reset_fault(uint64_t fault_id, uint64_t session)
+{
+    pthread_mutex_lock(&mutex);
+    panel_hm_snapshot_t view;
+    panel_heishamon_snapshot(panel_now_ms(), &view);
+    bool allowed = !reset_pending() && request.phase == CV_IDLE && !function_change.active &&
+                   !curve_edit.pending && reset_matches(&view, fault_id, session);
+    if (allowed) {
+        fault_reset.status = RESET_QUEUED;
+        fault_reset.id = fault_id;
+        fault_reset.session = session;
+        fault_reset.deadline = panel_now_ms() + 3000;
+    }
+    pthread_mutex_unlock(&mutex);
+    return allowed;
+}
+
+// One confirmed user action permits one non-retained trigger, never a retry.
+static void process_fault_reset(const panel_hm_snapshot_t *view)
+{
+    if (!reset_pending()) return;
+    if (view->error_known && !view->error_replay && view->fault_id != fault_reset.id) {
+        fault_reset.status = RESET_IDLE;
+        return;
+    }
+    if (!reset_matches(view, fault_reset.id, fault_reset.session) || panel_now_ms() >= fault_reset.deadline) {
+        fault_reset.status = RESET_UNCONFIRMED;
+        return;
+    }
+    if (fault_reset.status == RESET_WAITING) return;
+    char topic[PANEL_HEISHAMON_PREFIX_MAX + 32];
+    if (request.phase == CV_IDLE && !function_change.active && !curve_edit.pending &&
+        panel_heishamon_command_topic("SetReset", topic, sizeof(topic)) &&
+        panel_mqtt_broker_publish_command(topic, "1", fault_reset.deadline, fault_reset.session)) {
+        fault_reset.status = RESET_WAITING;
+        fault_reset.deadline = panel_now_ms() + 30000;
+    } else fault_reset.status = RESET_UNCONFIRMED;
+}
+
 void panel_control_snapshot(panel_cv_command_snapshot_t *snapshot)
 {
     pthread_mutex_lock(&mutex);
@@ -485,6 +541,7 @@ void panel_control_snapshot(panel_cv_command_snapshot_t *snapshot)
     strcpy(snapshot->message, request.message);
     panel_hm_snapshot_t view;
     panel_heishamon_snapshot(panel_now_ms(), &view);
+    snapshot->reset_status = fault_reset.id == view.fault_id ? fault_reset.status : RESET_IDLE;
     int pending_goal; uint64_t pending_version;
     snapshot->tank_pending = (request.phase != CV_IDLE && request.action == PANEL_CV_TANK_TARGET) ||
         (!tank_control_enabled && panel_tank_goal_publication(&pending_goal, &pending_version));
@@ -506,6 +563,7 @@ void panel_control_broker_stopped(void)
     panel_presence_reset();
     pthread_mutex_lock(&mutex);
     request.available = false;
+    if (reset_pending()) fault_reset.status = RESET_UNCONFIRMED;
     for (int i = 0; i < PANEL_PLAN_COUNT; ++i) atomic_store(&timed[i].options, 0);
     memset(&cycle, 0, sizeof(cycle));
     memset(&auto_curve, 0, sizeof(auto_curve));
@@ -531,7 +589,7 @@ static void prepare_curve_request(const panel_hm_snapshot_t *view)
     }
     if (!curve_edit.pending || function_change.active) return;
     if (curve_edit.mqtt_generation != view->mqtt_generation || !view->curve_correction.known ||
-        !cv_supported(PANEL_CV_SHIFT, PANEL_HM_ZONE_REQUEST, view)) {
+        !cv_supported(PANEL_CV_SHIFT, PANEL_HM_ZONE_REQUEST, curve_edit.desired, view)) {
         memset(&curve_edit, 0, sizeof(curve_edit));
         return;
     }
@@ -894,9 +952,9 @@ static void prioritize_cv(const panel_hm_snapshot_t *view)
 static bool timed_ready(const panel_hm_snapshot_t *view, panel_cv_action_t action, int value)
 {
     const panel_hm_reading_t *fields = view->fields;
+    if (action == PANEL_CV_FORCE_DHW) return panel_force_dhw_allowed(view, value != 0);
     if (view->mqtt_status != PANEL_HM_LIVE || !fields[PANEL_HM_DEFROST].known ||
-        fields[PANEL_HM_DEFROST].value || (view->error_known && strcmp(view->error, "No error"))) return false;
-    if (action == PANEL_CV_FORCE_DHW) return panel_force_dhw_allowed(view);
+        fields[PANEL_HM_DEFROST].value || view->fault_blocked) return false;
     if (value && action == PANEL_CV_POWERFUL) {
         panel_room_control_input_t room;
         panel_room_control_input(&room);
@@ -922,6 +980,11 @@ static void prepare_timed(panel_schedule_kind_t kind, const panel_hm_snapshot_t 
         return;
     }
     bool tank = kind == PANEL_PLAN_TANK;
+    // A Force DHW timer that overlaps sterilization must not start later.
+    if (tank && plan->sterilization_revision != view->sterilization_revision) {
+        clear_timed_option(kind, PLAN_FORCE);
+        return;
+    }
     if (!tank && panel_option(options, PLAN_BOOST) > PLAN_OFF) {
         panel_room_control_input_t room;
         panel_room_control_input(&room);
@@ -982,6 +1045,7 @@ void panel_control_broker_tick(void)
     }
     panel_hm_snapshot_t view;
     panel_heishamon_snapshot(panel_now_ms(), &view);
+    process_fault_reset(&view);
     if (request.phase != CV_IDLE && request.owned && request.action == PANEL_CV_POWERFUL) {
         panel_room_control_input_t room;
         panel_room_control_input(&room);
@@ -1025,7 +1089,7 @@ void panel_control_broker_tick(void)
     else if (request.scheduled && request.phase == CV_QUEUED &&
              (!panel_master_can_heat() || !timed_ready(&view, request.action, request.value)))
         cancel_reason = "Scheduled control unavailable";
-    else if (!cv_supported(request.action, request.field, &view))
+    else if (!cv_supported(request.action, request.field, request.value, &view))
         cancel_reason = "Request cancelled; control settings unavailable or changed";
     if (!cancel_reason && request.cycle_action != CYCLE_NONE && request.phase == CV_QUEUED &&
         !cycle_request_valid(&view)) {

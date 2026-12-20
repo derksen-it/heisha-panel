@@ -41,6 +41,7 @@ def sample(mode, seconds):
         "Operating_Mode_State": "4",  # Heating + DHW enabled; valve selects duty.
         "ThreeWay_Valve_State": "1" if dhw else "0",
         "Force_DHW_State": "0",
+        "Sterilization_State": "0",
         "Defrosting_State": "0",
         "Pump_Flow": f"{flow:.2f}",
         "Water_Pressure": f"{1.66 + 0.02 * variation:.2f}",
