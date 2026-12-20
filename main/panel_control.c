@@ -20,8 +20,9 @@ static struct {
     uint64_t id, session, deadline;
 } fault_reset;
 typedef enum { CYCLE_NONE, CYCLE_STOP, CYCLE_RETURN, CYCLE_START } cycle_action_t;
+typedef enum { STEP_NORMAL, STEP_MAXIMUM, STEP_RETURN } curve_step_t;
 #define CV_RETRY_MS 30000
-#define BRAKE_MAX_ATTEMPTS 3
+#define CURVE_MAX_ATTEMPTS 3
 static struct {
     uint64_t master, session, retry_ms;
     cycle_action_t attempted;
@@ -36,6 +37,7 @@ static struct {
     bool startup_offset, braking, return_before_start;
     uint64_t curve_configuration, source_revision, fell_to_target;
     cycle_action_t cycle_action;
+    curve_step_t curve_step;
     int source_offset;
     panel_hm_field_t field;
     const char *command;
@@ -67,6 +69,14 @@ static struct {
     uint64_t step_since;
     unsigned brake_attempts;
 } auto_curve;
+
+// Local to one master. Keep the saved offset across temporary defrost or DHW.
+static struct {
+    enum { COLD_IDLE, COLD_PENDING, COLD_HOLD, COLD_RETURN } phase;
+    uint64_t master, session, configuration, due, feedback;
+    int previous;
+    unsigned attempts;
+} cold;
 
 static struct {
     uint64_t seen, deadline, master_generation, mqtt_generation;
@@ -248,7 +258,15 @@ void panel_control_cv_sent(uint64_t deadline, uint64_t session)
         request.mqtt_generation == session) {
         if (request.cycle_action != CYCLE_NONE) request.cycle_sent = true;
         if (request.owned && request.action == PANEL_CV_SHIFT) {
-            if (request.value == -5 || request.return_before_start)
+            if (request.curve_step == STEP_MAXIMUM) {
+                cold.previous = request.source_offset;
+                cold.phase = COLD_PENDING;
+                cold.feedback = request.revision;
+                cold.due = panel_now_ms() + CV_RETRY_MS;
+                ++cold.attempts;
+            } else if (request.curve_step == STEP_RETURN) {
+                cold.due = panel_now_ms() + 5 * CURVE_MINUTE_MS;
+            } else if (request.value == -5 || request.return_before_start)
                 panel_brake_sent(request.source_offset, request.return_before_start,
                                  request.curve_configuration, session, request.revision);
             // Only a published step starts the next interval, even if feedback is lost.
@@ -292,6 +310,7 @@ static bool queue_request(panel_cv_action_t action, int value, const panel_hm_sn
     request.scheduled = false;
     request.startup_offset = false;
     request.braking = false;
+    request.curve_step = STEP_NORMAL;
     request.return_before_start = false;
     request.function_command = function_change.active;
     request.tank_function = function_change.active && function_change.tank;
@@ -567,6 +586,7 @@ void panel_control_broker_stopped(void)
     for (int i = 0; i < PANEL_PLAN_COUNT; ++i) atomic_store(&timed[i].options, 0);
     memset(&cycle, 0, sizeof(cycle));
     memset(&auto_curve, 0, sizeof(auto_curve));
+    memset(&cold, 0, sizeof(cold));
     discard_powerful_edit();
     memset(&curve_edit, 0, sizeof(curve_edit));
     tank_failed = false;
@@ -603,10 +623,11 @@ static void prepare_curve_request(const panel_hm_snapshot_t *view)
         curve_edit.pending = false;
 }
 
-static bool live_curve_matches(int observed)
+static uint64_t live_curve_revision(int observed)
 {
     bool matches;
-    return panel_heishamon_mqtt_revision(PANEL_HM_ZONE_REQUEST, observed, &matches) && matches;
+    uint64_t revision = panel_heishamon_mqtt_revision(PANEL_HM_ZONE_REQUEST, observed, &matches);
+    return matches ? revision : 0;
 }
 
 static cycle_action_t cycle_demand(const panel_hm_snapshot_t *view,
@@ -626,10 +647,10 @@ static cycle_action_t cycle_demand(const panel_hm_snapshot_t *view,
         if (!panel_heishamon_mqtt_revision(field, heat_only ? 0 : 3, &matches) || !matches)
             return CYCLE_NONE;
     }
-    if (room->brake_saved && room->before_brake > -4) {
+    if (panel_brake_return_due(view, room) && room->before_brake > -4) {
         *value = room->before_brake - 1;
         return panel_curve_allowed(view, room, *value) &&
-            live_curve_matches((int)view->curve_correction.value) ?
+            live_curve_revision((int)view->curve_correction.value) ?
             CYCLE_RETURN : CYCLE_NONE;
     }
     if (!off) return CYCLE_NONE;
@@ -698,7 +719,7 @@ static void prepare_cycle(const panel_hm_snapshot_t *view)
 static bool curve_due(const panel_room_control_input_t *room, bool up)
 {
     if (room->temperature.value == panel_room_brake_at(room)) {
-        return !auto_curve.brake_attempts || (auto_curve.brake_attempts < BRAKE_MAX_ATTEMPTS &&
+        return !auto_curve.brake_attempts || (auto_curve.brake_attempts < CURVE_MAX_ATTEMPTS &&
             panel_now_ms() - auto_curve.step_since >= CV_RETRY_MS);
     }
     uint64_t minutes = up ? room->cv_step_up_minutes : room->cv_step_down_minutes;
@@ -707,12 +728,67 @@ static bool curve_due(const panel_room_control_input_t *room, bool up)
     return when >= auto_curve.step_since && when - auto_curve.step_since >= minutes * CURVE_MINUTE_MS;
 }
 
+// A dip observed only during dispatch must also cancel the remaining steps.
+static void observe_recovery_temperature(const panel_room_control_input_t *room)
+{
+    if (!room->temperature.known || !room->target.known) return;
+    if (room->temperature.value >= panel_room_brake_at(room) ||
+        (cold.phase == COLD_RETURN && !panel_room_recovered(room)))
+        cold.phase = COLD_IDLE;
+}
+
+// Called with the control mutex held, both when queuing and before dispatch.
+static int next_curve_step(const panel_hm_snapshot_t *view, const panel_room_control_input_t *room,
+                           uint64_t feedback, curve_step_t *step)
+{
+    int current = (int)view->curve_correction.value;
+    uint64_t now = panel_now_ms();
+    *step = STEP_NORMAL;
+    if ((cold.phase == COLD_RETURN && current <= cold.previous) ||
+        (cold.phase == COLD_HOLD && current != 5))
+        cold.phase = COLD_IDLE;
+    if (cold.phase == COLD_PENDING) {
+        if (current == 5) cold.phase = COLD_HOLD;
+        else if (current != cold.previous) cold.phase = COLD_IDLE;
+        else if (!panel_room_cold(room)) {
+            // The retry deadline says nothing about the actual offset. Wait
+            // for a new report before abandoning a potentially successful +5.
+            if (feedback <= cold.feedback) return current;
+            cold.phase = COLD_IDLE;
+        } else if (now < cold.due || cold.attempts >= CURVE_MAX_ATTEMPTS) return current;
+    }
+    if (cold.phase == COLD_HOLD) {
+        if (!panel_room_recovered(room)) return current;
+        cold.phase = COLD_RETURN;
+        cold.due = now;
+    }
+    if (cold.phase == COLD_RETURN) {
+        *step = STEP_RETURN;
+        return now >= cold.due ? current - 1 : current;
+    }
+    if (cold.phase == COLD_IDLE) cold.attempts = 0;
+    int desired = panel_curve_desired(view, room);
+    if (panel_room_cold(room)) {
+        *step = STEP_MAXIMUM;
+        return desired;
+    }
+    return desired != current && curve_due(room, desired > current) ? desired : current;
+}
+
 static void prepare_auto_curve(const panel_hm_snapshot_t *view)
 {
     panel_room_control_input_t room;
     panel_room_control_input(&room);
     panel_master_snapshot_t owner;
     panel_master_snapshot(&owner);
+    if (!owner.master || cold.master != owner.generation || cold.session != view->mqtt_generation ||
+        cold.configuration != room.configuration_revision || !room.curve_auto || panel_cv_off(view)) {
+        memset(&cold, 0, sizeof(cold));
+        cold.master = owner.generation;
+        cold.session = view->mqtt_generation;
+        cold.configuration = room.configuration_revision;
+    }
+    observe_recovery_temperature(&room);
     if (!owner.master || !panel_cv_active(view, &room) || panel_room_too_warm(&room)) {
         panel_room_clear_drop(room.fell_to_target);
         memset(&auto_curve, 0, sizeof(auto_curve));
@@ -731,21 +807,29 @@ static void prepare_auto_curve(const panel_hm_snapshot_t *view)
     }
     bool braking = room.temperature.value == panel_room_brake_at(&room);
     if (!braking) auto_curve.brake_attempts = 0;
-    if (room.brake_saved && panel_room_restart(&room)) return;
-    if (!view->curve_correction.known) {
+    int observed = (int)view->curve_correction.value;
+    uint64_t feedback = view->curve_correction.known ? live_curve_revision(observed) : 0;
+    if (!feedback) {
         panel_room_clear_drop(room.fell_to_target);
         return;
     }
-    int desired = panel_curve_desired(view, &room);
-    int observed = (int)view->curve_correction.value;
-    if (braking && observed == -5 && live_curve_matches(observed)) auto_curve.brake_attempts = 0;
-    if (desired == observed || !curve_due(&room, desired > observed) || !live_curve_matches(observed)) {
+    // An external CV start may have overtaken the pre-start return. Only
+    // confirmed live +5 from this master's cycle supersedes that pending write.
+    if (room.return_pending && cold.phase == COLD_PENDING && observed == 5 &&
+        feedback > cold.feedback) {
+        panel_brake_clear(room.configuration_revision);
+    } else if (panel_brake_return_due(view, &room)) return;
+    curve_step_t step;
+    int desired = next_curve_step(view, &room, feedback, &step);
+    if (braking && observed == -5) auto_curve.brake_attempts = 0;
+    if (desired == observed) {
         // A drop to T is a single opportunity. Never defer it until a timer expires.
         panel_room_clear_drop(room.fell_to_target);
         return;
     }
     if (function_change.active || request.phase != CV_IDLE) return;
     if (queue_request(PANEL_CV_SHIFT, desired, view, false, true)) {
+        request.curve_step = step;
         request.braking = braking;
         request.curve_configuration = room.configuration_revision;
         request.fell_to_target = room.fell_to_target;
@@ -768,11 +852,19 @@ bool panel_control_validate_curve_shift(const panel_hm_snapshot_t *view, int val
     } else {
         panel_room_control_input_t room;
         panel_room_control_input(&room);
-        active = view->curve_correction.value == request.source_offset &&
+        curve_step_t step;
+        panel_master_snapshot_t owner;
+        panel_master_snapshot(&owner);
+        observe_recovery_temperature(&room);
+        uint64_t feedback = live_curve_revision(request.source_offset);
+        active = owner.master && owner.generation == request.master_generation &&
+            view->mqtt_generation == request.mqtt_generation &&
+            view->curve_correction.value == request.source_offset &&
             room.configuration_revision == request.curve_configuration &&
-            panel_curve_allowed(view, &room, value) &&
-            curve_due(&room, value > request.source_offset) &&
-            live_curve_matches(request.source_offset);
+            view->curve_correction.known && feedback && panel_cv_active(view, &room) &&
+            !panel_room_too_warm(&room) &&
+            !panel_brake_return_due(view, &room) &&
+            next_curve_step(view, &room, feedback, &step) == value && step == request.curve_step;
         if (active) {
             request.fell_to_target = room.fell_to_target;
             request.braking = room.temperature.value == panel_room_brake_at(&room);
@@ -938,7 +1030,7 @@ static void prioritize_cv(const panel_hm_snapshot_t *view)
     if (stop && cycle.attempted == CYCLE_STOP && panel_now_ms() < cycle.retry_ms) return;
     bool brake = room.temperature.value == panel_room_brake_at(&room) &&
         view->curve_correction.known && view->curve_correction.value != -5 &&
-        live_curve_matches((int)view->curve_correction.value) && curve_due(&room, false);
+        live_curve_revision((int)view->curve_correction.value) && curve_due(&room, false);
     if (!stop && (!brake || (request.action == PANEL_CV_SHIFT && request.value == -5))) return;
     if (request.owned) panel_master_cancel_cv();
     if (request.owned && request.action == PANEL_CV_TANK_TARGET) {

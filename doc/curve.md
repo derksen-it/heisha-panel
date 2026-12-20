@@ -29,11 +29,12 @@ enabled, the panel can restart heating after a manual stop.
 Let **T** be your room target. With heating enabled and **T = 19.0 °C**,
 the panel uses these rules. The offset stays between −5 K and +5 K.
 After an automatic drop to −5 K, the [return rule](#stops-and-restarts)
-takes priority over the regular steps at or below T.
+takes priority over regular steps at or below T.
 
 | Room reading | Action |
 | --- | --- |
-| Below 19.0 °C | Raise the offset by 1 K every 30 minutes, even if the room is warming up. |
+| 18.5 °C or colder | Save the current offset and set +5 K immediately, even during warm-up. |
+| Above 18.5 °C and below 19.0 °C | Outside [recovery](#warming-a-cold-room), raise the offset by 1 K every 30 minutes, even if the room is warming up. |
 | Falling from above to exactly 19.0 °C | Raise by 1 K once if the timer allows it. |
 | Rising to or steady at 19.0 °C | Keep the current offset. |
 | Above 19.0 °C and below 19.2 °C | Lower by 1 K every 15 minutes. |
@@ -44,6 +45,32 @@ The panel uses the sensor reading before display rounding. For example,
 19.19 °C, 19.20 °C and 19.21 °C can all appear as 19.2 °C on screen.
 They trigger a regular decrease, maximum reduction and a stop respectively.
 
+## Warming a cold room
+
+When the room is at least 0.5 °C below your target, Auto saves the current
+offset and requests +5 K as soon as space heating is active and HeishaMon
+has sent a live offset reading over MQTT. This bypasses the normal warm-up
+delay. After a restart or change of master, the first live reading can take
+several minutes. If the offset is already +5 K, the new master has no
+lower starting value to restore.
+
+After the pump confirms +5 K and the room reaches **T − 0.2 °C** or higher,
+Auto reduces the offset by
+1 K immediately, then by 1 K every five minutes until it reaches the saved
+value. For example, with a 19.0 °C target and an initial +2 K offset,
+the panel requests +5 K at 18.5 °C. At 18.8 °C it requests +4 K, then +3 K
+five minutes later and +2 K after another five minutes.
+
+If the temperature drops below 18.8 °C during that descent, the panel
+discards the saved value and resumes normal control at the current offset.
+At 18.5 °C or below it can start a new cycle. The usual reduction to −5 K
+and heating stop still take priority at the upper temperature limits.
+
+Only the current master remembers the starting offset. A new master uses
+the current readings and starts its own cycle if the room is still at least
+0.5 °C too cold. Changing the target or sensor or turning off Auto also
+clears the saved offset.
+
 ## Timing and warm-up
 
 The first regular interval starts when Auto can control heating. After
@@ -53,7 +80,8 @@ at 12:15 and the next increase at 12:30. A drop to T during the wait
 does not schedule a later increase while the room stays at T.
 
 Use the [desktop options](desktop.md#automatic-step-intervals) to change
-the 30 and 15 minute defaults. The immediate reduction at T + 0.2 °C
+the 30 and 15 minute defaults. Cold-room recovery uses its own timing.
+The immediate reduction at T + 0.2 °C
 and the stop above it bypass both intervals.
 
 ## Stops and restarts
@@ -68,7 +96,7 @@ Above T + 0.2 °C, Auto requests a stop without waiting for offset
 confirmation or a retry. In **Heat + Tank**, the pump switches to Tank
 only. In **Heat**, it powers off.
 
-When the pump confirms an automatic change to −5 K, Auto remembers
+When the pump confirms a reduction to −5 K to prevent overheating, Auto remembers
 the previous offset. As soon as the room cools to **T or lower**, Auto
 sets the offset to **the previous value minus 1 K** once, without waiting
 for the regular increase interval. For example, +2 K becomes +1 K on
@@ -85,7 +113,8 @@ An unconfirmed command to restore the offset or switch heating may be
 retried after 30 seconds.
 
 For **30 minutes after space heating switches on**, including a manual
-start, Auto can lower the offset but cannot raise it. A compressor restart
+start, Auto blocks regular increases. The immediate jump to +5 K for a
+cold room is still available. A compressor restart
 while heating remains enabled leaves this timer unchanged. A new master
 uses the remaining warm-up time.
 

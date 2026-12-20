@@ -287,7 +287,8 @@ int main(int argc, char **argv) {
     curve_auto = true;
     assert(!panel_master_queue_cv(expected_command, "-0", now_ms+15000, session));
     assert(!panel_master_queue_cv(expected_command, "1", now_ms+15000, session));
-    assert(panel_master_queue_cv(expected_command, "0", now_ms+15000, session));
+    assert(!panel_master_queue_cv(expected_command, "0", now_ms+15000, session));
+    assert(panel_master_queue_cv(expected_command, "5", now_ms+15000, session));
     measured = 20.5f;
     panel_master_tick("fixture", 1883); assert(sends == 6);
     assert(!panel_master_queue_cv(expected_command, "0", now_ms+15000, session));

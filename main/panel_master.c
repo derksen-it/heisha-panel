@@ -261,7 +261,7 @@ bool panel_master_queue_cv(const char *topic, const char *payload,
     panel_room_control_input_t input;
     if (zone) {
         panel_room_control_input(&input);
-        if (!panel_curve_allowed(&model, &input, target)) return false;
+        if (!panel_curve_candidate(&model, &input, target)) return false;
     }
     uint64_t edit = 0;
     bool stop = powerful && payload[0] == '0';
@@ -388,7 +388,7 @@ void panel_master_tick(const char *host, int port)
             model.fields[PANEL_HM_MODE].known && model.fields[PANEL_HM_MODE].value == source_mode &&
             (sends_tank ? panel_tank_write_allowed(&model) : zone_sensor(&model) == source_sensor) &&
             (!sends_zone || (input.configuration_revision == configuration &&
-                panel_curve_allowed(&model, &input, zone_target))) &&
+                panel_curve_candidate(&model, &input, zone_target))) &&
             ((!edit && !stop) || powerful_current(&model, stop, &edit)) &&
             (!source_power_known || (model.fields[PANEL_HM_POWER_STATE].known && model.fields[PANEL_HM_POWER_STATE].value == source_power)) &&
             (!sends_switch || panel_control_validate_cv_switch(&model));

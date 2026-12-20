@@ -289,7 +289,15 @@ only if the user explicitly requests it.
   Recheck at dispatch and require fresh matching MQTT feedback. Disable manual curve
   edits during Auto. Manual CV and tank switches remain independent.
 - Compare the full room reading to the target T and T + 0.2 °C.
-  Below T increase by 1 K. On a live drop from above to exactly T,
+  At or below T − 0.5 °C save the live offset locally on the master and
+  immediately request +5 K even during CV warm-up. Never share or persist
+  this recovery state. A new master evaluates current conditions afresh.
+  After live +5 K confirmation, wait for T − 0.2 °C or higher, then decrease
+  immediately by 1 K and repeat every five minutes down to the saved value.
+  Abort the descent below T − 0.2 °C and resume normal control. Preserve
+  braking and stop priority. Returning to a saved −5 K must not create
+  a cv_before_brake record. Test with test_tank_control.py and test_mqtt_service.py.
+  Otherwise below T increase by 1 K. On a live drop from above to exactly T,
   allow one increase only if already due. Hold on steady or rising
   readings at T. Above T and below T + 0.2 °C decrease by 1 K.
   At exactly T + 0.2 °C request −5 K immediately, even from −4 K.
@@ -322,7 +330,7 @@ only if the user explicitly requests it.
   writes. CV switches still require weather compensation, water control
   and valid pump state. Ignore the previous interval keys and learned
   values, including retained MQTT messages.
-- Block increases for 30 minutes after a CV off-to-on transition,
+- Block regular increases for 30 minutes after a CV off-to-on transition,
   including manual starts. Track mode and power independently of Auto
   and master role. Compressor cycles must never change this timer.
   A first observation of already active CV does not establish a start.

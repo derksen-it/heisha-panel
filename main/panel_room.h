@@ -37,9 +37,24 @@ static inline bool panel_cv_active(const panel_hm_snapshot_t *view,
 
 // Targets have one decimal place. Compare the full sensor value to a
 // single rounded boundary, avoiding float addition at exactly T + 0.2.
+static inline float panel_room_boundary(const panel_room_control_input_t *room, int tenths)
+{
+    return (lroundf(room->target.value * 10) + tenths) / 10.0f;
+}
+
+static inline bool panel_room_cold(const panel_room_control_input_t *room)
+{
+    return room->temperature.value <= panel_room_boundary(room, -5);
+}
+
+static inline bool panel_room_recovered(const panel_room_control_input_t *room)
+{
+    return room->temperature.value >= panel_room_boundary(room, -2);
+}
+
 static inline float panel_room_brake_at(const panel_room_control_input_t *room)
 {
-    return (lroundf(room->target.value * 10) + 2) / 10.0f;
+    return panel_room_boundary(room, 2);
 }
 
 static inline bool panel_room_too_warm(const panel_room_control_input_t *room)
@@ -60,11 +75,21 @@ static inline bool panel_cv_off(const panel_hm_snapshot_t *view)
          (f[PANEL_HM_MODE].value == 3 && f[PANEL_HM_POWER_STATE].value == 1));
 }
 
+// Before a restart the stored brake return still comes first. Once heating
+// is active, a cold room takes priority over that one-time return.
+static inline bool panel_brake_return_due(const panel_hm_snapshot_t *view,
+                                          const panel_room_control_input_t *room)
+{
+    return room->brake_saved && panel_room_restart(room) &&
+           (panel_cv_off(view) || !panel_room_cold(room));
+}
+
 static inline int panel_curve_desired(const panel_hm_snapshot_t *view,
                                       const panel_room_control_input_t *room)
 {
     int current = (int)view->curve_correction.value;
     float temperature = room->temperature.value;
+    if (panel_room_cold(room)) return 5;
     if (temperature == panel_room_brake_at(room)) return -5;
     if (temperature > room->target.value) return current > -5 ? current - 1 : current;
     if (temperature == room->target.value && !room->fell_to_target) return current;
@@ -74,7 +99,7 @@ static inline int panel_curve_desired(const panel_hm_snapshot_t *view,
 static inline bool panel_curve_allowed(const panel_hm_snapshot_t *view,
                                        const panel_room_control_input_t *room, int value)
 {
-    if (room->brake_saved && panel_room_restart(room)) {
+    if (panel_brake_return_due(view, room)) {
         return panel_cv_inputs(view, room) && view->curve_correction.known &&
             (view->curve_correction.value == -5 || room->return_pending) &&
             view->curve_correction.value != value && value > -5 && value <= 4 &&
@@ -85,6 +110,18 @@ static inline bool panel_curve_allowed(const panel_hm_snapshot_t *view,
         value != view->curve_correction.value &&
         panel_cv_active(view, room) && !panel_room_too_warm(room) &&
         value == panel_curve_desired(view, room);
+}
+
+// The lease worker checks telemetry. The controller also checks the saved
+// offset, direction and timing under its mutex immediately before dispatch.
+static inline bool panel_curve_candidate(const panel_hm_snapshot_t *view,
+                                         const panel_room_control_input_t *room, int value)
+{
+    if (panel_curve_allowed(view, room, value)) return true;
+    if (!view->curve_correction.known || !panel_cv_active(view, room) ||
+        room->temperature.value >= panel_room_brake_at(room)) return false;
+    int current = (int)view->curve_correction.value;
+    return panel_room_recovered(room) && current > -5 && value == current - 1;
 }
 
 /* Use the exact panel target, independently of the rounded Panasonic setpoint. */

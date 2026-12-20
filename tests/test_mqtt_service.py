@@ -1098,6 +1098,20 @@ class ServiceTests(unittest.TestCase):
         self.feedback(observer, "main/Operating_Mode_State", "4")
         self.until(lambda: not self.command(service)["busy"])
 
+        # A cold start bypasses warm-up, but still needs live offset feedback.
+        shift = "service_test/commands/SetZ1HeatRequestTemperature"
+        self.feedback(observer, "main/Z1_Heat_Request_Temp", "2")
+        for value in (5, 4, 3, 2):
+            message = commands.get(timeout=3)
+            self.assertEqual((message.topic, message.payload, message.retain),
+                             (shift, str(value).encode(), False))
+            self.feedback(observer, "main/Z1_Heat_Request_Temp", str(value))
+            self.until(lambda: not self.command(service)["busy"])
+            if value == 5:
+                observer.publish(sensor, "18.8", qos=1).wait_for_publish(3)
+        with self.assertRaises(queue.Empty):
+            commands.get(timeout=.7)
+
     def test_warmup_deadline_survives_master_change(self):
         port = self.start_broker()
         topic = "heisha_panel/service_test/cv_warmup_until"
@@ -1167,7 +1181,7 @@ class ServiceTests(unittest.TestCase):
         root = "heisha_panel/service_test/"
         sensor = "sensors/office/temperature"
         for topic, value in ((root+"curve_auto","1"), (root+"room_target","20.0"),
-                             (root+"room_sensor",sensor), (sensor,"18.0")):
+                             (root+"room_sensor",sensor), (sensor,"19.6")):
             observer.publish(topic,value,qos=1,retain=True).wait_for_publish(3)
         self.path.with_suffix(".conf.mqtt").write_text(f"heisha-settings-v1\nmqtt=external 127.0.0.1:{port}\n")
         service = self.start_service()
@@ -1206,10 +1220,10 @@ class ServiceTests(unittest.TestCase):
         observer.publish(sensor, '20', qos=1, retain=True).wait_for_publish(3)
         second = self.start_service()
         self.until(lambda: self.command(second)['master'] and not self.command(first)['master'])
-        observer.publish(sensor, '19', qos=1, retain=True).wait_for_publish(3)
+        observer.publish(sensor, '19.5', qos=1, retain=True).wait_for_publish(3)
         self.feedback(observer, 'main/Z1_Heat_Request_Temp', '-1')
-        self.assertEqual(commands.get(timeout=6).payload, b'0')
-        self.feedback(observer, 'main/Z1_Heat_Request_Temp', '0')
+        self.assertEqual(commands.get(timeout=6).payload, b'5')
+        self.feedback(observer, 'main/Z1_Heat_Request_Temp', '5')
         self.until(lambda: not self.command(second)['busy'])
         time.sleep(.2)
         self.assertTrue(commands.empty(), 'Follower must not duplicate automatic CV commands')
