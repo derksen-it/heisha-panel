@@ -21,6 +21,7 @@ class BuildScriptTest(unittest.TestCase):
         self.log = self.root / "invocation.json"
         self.environment = dict(os.environ, HEISHA_TEST_LOG=str(self.log))
         self.environment.pop("IDF_PATH", None)
+        self.environment.pop("HEISHA_RELEASE_TAG", None)
 
     def fake_idf(self, path):
         tools = path / "bin"
@@ -33,9 +34,18 @@ class BuildScriptTest(unittest.TestCase):
             '#!/usr/bin/env python3\n'
             'import json, os, sys\n'
             'from pathlib import Path\n'
+            'Path(sys.argv[sys.argv.index("-B") + 1]).mkdir(parents=True, exist_ok=True)\n'
             'Path(os.environ["HEISHA_TEST_LOG"]).write_text(json.dumps(sys.argv[1:]))\n'
         )
         command.chmod(0o755)
+        merge = tools / "esptool"
+        merge.write_text(
+            '#!/usr/bin/env python3\n'
+            'import json, os, sys\n'
+            'from pathlib import Path\n'
+            'Path(os.environ["HEISHA_TEST_LOG"] + ".merge").write_text(json.dumps(sys.argv[1:]))\n'
+        )
+        merge.chmod(0o755)
         return path
 
     def invoke(self, *arguments):
@@ -44,13 +54,49 @@ class BuildScriptTest(unittest.TestCase):
             capture_output=True, text=True, timeout=10,
         )
 
-    def assert_profile(self, result, profile, chip):
+    def assert_profile(self, result, profile, chip, version="dev"):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(self.log.read_text()), [
             '-C', str(self.project / 'targets' / profile),
             '-B', str(self.project / 'build' / profile),
-            '-D', f'IDF_TARGET={chip}', 'build',
+            '-D', f'IDF_TARGET={chip}', '-D', f'PROJECT_VER={version}', 'build',
         ])
+        self.assertEqual(json.loads(Path(str(self.log) + ".merge").read_text()), [
+            '--chip', chip, 'merge-bin', '-o', f'heisha_panel_{profile}_factory.bin', '@flash_args',
+        ])
+
+    def test_release_and_development_versions(self):
+        self.fake_idf(self.root / "esp-idf")
+
+        def git(*args):
+            return subprocess.check_output(
+                ["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
+                 "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", *args],
+                cwd=self.project, text=True).strip()
+
+        git("init", "-q")
+        git("add", "build.sh")
+        git("commit", "-qm", "Initial")
+        git("tag", "v1.2.3-beta")
+        dev = "dev-" + git("rev-parse", "HEAD")[:12]
+        self.assert_profile(self.invoke("s3"), "s3", "esp32s3", dev)
+        git("tag", "v1.2.3")
+        git("tag", "-a", "v1.10.0", "-m", "Release")
+        (self.project / "prints").mkdir()
+        (self.project / "prints/model.stl").touch()
+        self.assert_profile(self.invoke("p4"), "p4", "esp32p4", "1.10.0")
+        self.environment["HEISHA_RELEASE_TAG"] = "v1.2.3"
+        self.assert_profile(self.invoke("s3"), "s3", "esp32s3", "1.2.3")
+        self.script.write_text(self.script.read_text() + "\n")
+        self.assertNotEqual(self.invoke("s3").returncode, 0)
+        del self.environment["HEISHA_RELEASE_TAG"]
+        self.assert_profile(self.invoke("p4"), "p4", "esp32p4", dev + "-dirty")
+        git("commit", "-qam", "Next")
+        dev = "dev-" + git("rev-parse", "HEAD")[:12]
+        self.assert_profile(self.invoke("s3"), "s3", "esp32s3", dev)
+        for tag in ("v1.2.3", "v1.2.3-beta", "v9.9.9"):
+            self.environment["HEISHA_RELEASE_TAG"] = tag
+            self.assertNotEqual(self.invoke("p4").returncode, 0)
 
     def test_explicit_idf_path_is_used_instead_of_neighbor(self):
         self.fake_idf(self.root / "esp-idf")

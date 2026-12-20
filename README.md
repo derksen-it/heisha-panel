@@ -10,7 +10,8 @@ when the compressor is running and check power use on your local network.
 
 | What do you have? | What to do next |
 | --- | --- |
-| A new Waveshare board | [Build the firmware on Linux or macOS and install it over USB](doc/build.md) |
+| A new Waveshare board | [Download the latest release](https://github.com/derksen-it/heisha-panel/releases/latest) and [install a factory image over USB](doc/install.md#first-installation-over-usb) |
+| The source code | [Build the firmware on Linux or macOS](doc/build.md) |
 | A panel running Heisha Panel and a `.bin` file | [Check the file and update over Wi-Fi](doc/install.md) |
 | A panel connected to Wi-Fi | [Browse heat pump graphs](doc/graphs.md) |
 | A panel showing the setup wizard | [Connect Wi-Fi, HeishaMon and a room sensor](doc/setup.md) |

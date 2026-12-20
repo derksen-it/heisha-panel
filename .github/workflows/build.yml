@@ -96,24 +96,69 @@ jobs:
           persist-credentials: false
       - *locate-idf
       - name: Build firmware
+        env:
+          HEISHA_RELEASE_TAG: ${{ needs.desktop.outputs.release == 'true' && github.ref_name || '' }}
         run: ./build.sh ${{ matrix.target }}
 
-      - name: Save ${{ matrix.target }} firmware for OTA
+      - name: Save ${{ matrix.target }} OTA and USB firmware
         if: needs.desktop.result == 'success' && needs.desktop.outputs.release == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.target }}-firmware
-          path: build/${{ matrix.target }}/${{ matrix.firmware }}
+          path: |
+            build/${{ matrix.target }}/${{ matrix.firmware }}
+            build/${{ matrix.target }}/heisha_panel_${{ matrix.target }}_factory.bin
           if-no-files-found: error
           overwrite: true
           retention-days: 1
 
-  android:
-    name: Android build and install
+  release:
+    name: Publish firmware on GitHub Releases
     needs: [desktop, firmware]
     if: &deploy-release >-
       ${{ !cancelled() && needs.desktop.outputs.release == 'true' &&
           needs.desktop.result == 'success' && needs.firmware.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: '*-firmware'
+          merge-multiple: true
+          path: firmware
+      - name: Verify and publish both boards together
+        working-directory: firmware
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          files=(heisha_panel.bin heisha_panel_s3.bin heisha_panel_p4_factory.bin heisha_panel_s3_factory.bin)
+          for file in "${files[@]}"; do test -s "$file"; done
+          python3 - "${GITHUB_REF_NAME#v}" <<'PY'
+          import sys
+          from pathlib import Path
+          for board, app in (("p4", "heisha_panel"), ("s3", "heisha_panel_s3")):
+              image = Path(app + ".bin").read_bytes()
+              factory = Path(f"heisha_panel_{board}_factory.bin").read_bytes()
+              # ESP-IDF app descriptor starts after the image and first segment headers.
+              if image[48:80].split(b"\0")[0] != sys.argv[1].encode() or image[80:112].split(b"\0")[0] != app.encode():
+                  sys.exit(f"Unexpected version or project for {board}")
+              # Both partition tables place ota_0 at 0x20000.
+              if factory[0x20000:] != image:
+                  sys.exit(f"Factory and OTA applications differ for {board}")
+          PY
+          sha256sum "${files[@]}" > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes \
+            --title "Heisha Panel $GITHUB_REF_NAME" \
+            --notes "For first installation over USB, use the factory file for your board. For Wi-Fi updates, use the application file. [Installation guide](https://github.com/$GH_REPO/blob/$GITHUB_REF_NAME/doc/install.md)." \
+            "${files[@]}" SHA256SUMS
+
+  android:
+    name: Android build and install
+    needs: [desktop, firmware]
+    if: *deploy-release
     runs-on: [self-hosted, Linux, X64]
     concurrency: android-tablet
     timeout-minutes: 30

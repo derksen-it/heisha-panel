@@ -4,23 +4,47 @@
 
 | Your panel | Installation method |
 | --- | --- |
-| New board or a board running different software | [Build and flash over USB](build.md). This installs everything the board needs to start Heisha Panel. |
+| New board or a board running different software | [Install the factory image over USB](#first-installation-over-usb). |
 | Heisha Panel is running and connected to Wi-Fi | Use a browser and the matching application file below. |
 | Heisha Panel is showing the setup wizard | [Finish setup](setup.md). You can skip the upload. |
 
 ## Choose the right file
 
 Check the [model and display controller](../README.md#choose-your-board).
-On the update page, compare the expected filename with the file you have.
+Open the [latest release](https://github.com/derksen-it/heisha-panel/releases/latest)
+and download one file from **Assets**.
 
-| Board | Application file |
+| Board | First installation over USB | Update over Wi-Fi |
+| --- | --- | --- |
+| Waveshare ESP32-P4-WIFI6-Touch-LCD-4B | `heisha_panel_p4_factory.bin` | `heisha_panel.bin` |
+| Waveshare ESP32-S3-Touch-LCD-4B | `heisha_panel_s3_factory.bin` | `heisha_panel_s3.bin` |
+
+If you [build from source](build.md), both files are in `build/p4/` or
+`build/s3/`. The release also includes `SHA256SUMS` to verify downloads.
+
+## First installation over USB
+
+The factory file includes the bootloader, partition table, initial OTA data
+and application. **Writing it replaces the previous firmware and clears
+saved panel settings.** For an existing installation, use the Wi-Fi update
+below to keep your settings.
+
+1. Install [esptool](https://docs.espressif.com/projects/esptool/en/latest/installation.html)
+   version 5 or later. Open a terminal in your download folder.
+2. Connect the board with a USB data cable. Close any serial monitor.
+   Run `python -m serial.tools.list_ports` in the esptool environment and
+   identify the port that appears when you connect the board.
+3. Replace `YOUR_PORT` with that port. Run only the command for your board.
+   Write the complete factory image at address `0x0` on either board.
+
+| Board | Command |
 | --- | --- |
-| Waveshare ESP32-P4-WIFI6-Touch-LCD-4B | `heisha_panel.bin` |
-| Waveshare ESP32-S3-Touch-LCD-4B | `heisha_panel_s3.bin` |
+| P4 | `esptool --chip esp32p4 --port YOUR_PORT write-flash 0x0 heisha_panel_p4_factory.bin` |
+| S3 | `esptool --chip esp32s3 --port YOUR_PORT write-flash 0x0 heisha_panel_s3_factory.bin` |
 
-If you built the firmware yourself, look in `build/p4/` or `build/s3/`.
-Only upload the application. Keep the bootloader and partition table for
-[USB installation](build.md#install-on-your-board-over-usb).
+Wait for verification and restart, then [complete the setup wizard](setup.md).
+For Wi-Fi updates, always choose the smaller application file without
+`_factory` in its name.
 
 ## Update over Wi-Fi
 

@@ -18,7 +18,6 @@ set(EXCLUDE_COMPONENTS gen_bmgr_codes)
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 
 add_compile_options(-Wno-format)
-set(PROJECT_VER "0.2.0")
 project(heisha_panel)
 
 # An existing sdkconfig overrides hardware defaults. Reject stale clock and

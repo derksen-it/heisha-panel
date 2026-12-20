@@ -95,6 +95,15 @@ The first build downloads dependencies. Wait for **Project build complete**.
 | P4 revision 1.x | `p4` | `build/p4/heisha_panel.bin` |
 | S3 | `s3` | `build/s3/heisha_panel_s3.bin` |
 
+The same folder contains `heisha_panel_p4_factory.bin` or
+`heisha_panel_s3_factory.bin` for [USB installation](install.md#first-installation-over-usb).
+
+A clean checkout of a release tag such as `v1.2.3` shows version `1.2.3`
+on the update page. If several release tags point to the same commit, a local
+build uses the highest version. Other commits show `dev-<commit ID>`, with
+`-dirty` for local changes outside the print directories. Source archives
+without Git metadata show `dev`.
+
 For later builds run `./build.sh p4` or `./build.sh s3`. Running
 `./build.sh` alone builds the desktop app.
 

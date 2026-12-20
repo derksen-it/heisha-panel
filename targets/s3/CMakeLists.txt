@@ -7,5 +7,4 @@ set(IDF_TARGET "esp32s3" CACHE STRING "Heisha Panel S3 target")
 set(SDKCONFIG_DEFAULTS "${CMAKE_CURRENT_LIST_DIR}/sdkconfig.defaults")
 
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
-set(PROJECT_VER "0.2.0")
 project(heisha_panel_s3)

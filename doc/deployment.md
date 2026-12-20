@@ -47,7 +47,13 @@ To install, push a tag such as `v1.2.3` or select that tag for a manual run.
 The tag must match `vMAJOR.MINOR.PATCH` and point to a commit in the history
 of `main`.
 
-After the tests and both builds pass, the runner installs and opens the
+After the tests and both firmware builds pass, GitHub publishes the two
+application files, both factory images and `SHA256SUMS` together under
+[Releases](https://github.com/derksen-it/heisha-panel/releases). The firmware
+version matches the selected tag without its leading `v`. Use a new tag for
+each release. The workflow never replaces an existing release.
+
+Device installation runs independently of publication. The runner installs and opens the
 Android app and updates the panels one at a time. An offline tablet does
 not block firmware updates. If one panel fails, check the other panel's
 result separately.
