@@ -9,7 +9,7 @@ fi
 profile=$1
 case "$profile" in
     s3) panel=S3; firmware=heisha_panel_s3.bin ;;
-    p4) panel=P4; firmware=heisha_panel.bin ;;
+    p4) panel=P4; firmware=heisha_panel_p4.bin ;;
     *) echo "Unknown panel profile: $profile" >&2; exit 2 ;;
 esac
 
@@ -25,10 +25,13 @@ if [[ "${GITHUB_ACTIONS:-}" == true ]]; then echo "::add-mask::$ip"; fi
 
 ready_slot() {
     curl -fsS --max-time 5 "http://$ip/api/status" |
-        jq -er --arg firmware "$firmware" 'select(.firmware == $firmware and .ready == true) | .slot'
+        jq -er --arg firmware "$firmware" --arg profile "$profile" '
+            if $profile == "p4" and .firmware == "heisha_panel.bin" then "usb_required"
+            else select(.firmware == $firmware and .ready == true) | .slot end'
 }
 
 case "$(ready_slot)" in
+    usb_required) echo "This P4 requires a one-time USB installation before OTA updates." >&2; exit 1 ;;
     ota_0) expected=ota_1 ;;
     ota_1) expected=ota_0 ;;
     *) echo "$panel is unavailable or not ready for OTA." >&2; exit 1 ;;

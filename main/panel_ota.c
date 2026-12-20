@@ -26,7 +26,7 @@
 #define PANEL_OTA_FILENAME "heisha_panel_s3.bin"
 #elif CONFIG_IDF_TARGET_ESP32P4
 #define PANEL_OTA_CHIP_ID ESP_CHIP_ID_ESP32P4
-#define PANEL_OTA_FILENAME "heisha_panel.bin"
+#define PANEL_OTA_FILENAME "heisha_panel_p4.bin"
 #else
 #error "OTA is supported only on the ESP32-P4 and ESP32-S3 profiles"
 #endif

@@ -92,7 +92,7 @@ The first build downloads dependencies. Wait for **Project build complete**.
 
 | Board | Profile | Application file for Wi-Fi updates |
 | --- | --- | --- |
-| P4 revision 1.x | `p4` | `build/p4/heisha_panel.bin` |
+| P4 revision 1.x | `p4` | `build/p4/heisha_panel_p4.bin` |
 | S3 | `s3` | `build/s3/heisha_panel_s3.bin` |
 
 The same folder contains `heisha_panel_p4_factory.bin` or

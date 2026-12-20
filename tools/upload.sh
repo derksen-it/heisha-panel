@@ -25,7 +25,7 @@ fi
 
 project_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 case "$profile" in
-    p4) firmware="${project_dir}/build/p4/heisha_panel.bin" ;;
+    p4) firmware="${project_dir}/build/p4/heisha_panel_p4.bin" ;;
     s3) firmware="${project_dir}/build/s3/heisha_panel_s3.bin" ;;
 esac
 if [[ ! -f "$firmware" || ! -r "$firmware" || ! -s "$firmware" ]]; then

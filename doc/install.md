@@ -16,7 +16,7 @@ and download one file from **Assets**.
 
 | Board | First installation over USB | Update over Wi-Fi |
 | --- | --- | --- |
-| Waveshare ESP32-P4-WIFI6-Touch-LCD-4B | `heisha_panel_p4_factory.bin` | `heisha_panel.bin` |
+| Waveshare ESP32-P4-WIFI6-Touch-LCD-4B | `heisha_panel_p4_factory.bin` | `heisha_panel_p4.bin` |
 | Waveshare ESP32-S3-Touch-LCD-4B | `heisha_panel_s3_factory.bin` | `heisha_panel_s3.bin` |
 
 If you [build from source](build.md), both files are in `build/p4/` or
@@ -47,6 +47,11 @@ For Wi-Fi updates, always choose the smaller application file without
 `_factory` in its name.
 
 ## Update over Wi-Fi
+
+**P4 only:** If the Update page asks for `heisha_panel.bin`, install the new
+P4 firmware [over USB](#first-installation-over-usb) once. The factory file
+clears saved settings. After setup, the page will ask for
+`heisha_panel_p4.bin` and you can use Wi-Fi for subsequent updates.
 
 **Use a trusted local network.** Anyone who can reach the update page can
 upload firmware without a password. Keep the panel powered throughout.

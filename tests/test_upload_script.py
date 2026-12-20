@@ -18,7 +18,7 @@ class UploadScriptTest(unittest.TestCase):
         self.script = self.root / "tools/upload.sh"
         self.script.parent.mkdir()
         shutil.copy2(Path(__file__).resolve().parents[1] / "tools/upload.sh", self.script)
-        self.firmware = self.root / "build/p4/heisha_panel.bin"
+        self.firmware = self.root / "build/p4/heisha_panel_p4.bin"
         self.firmware.parent.mkdir(parents=True)
         self.data = bytes(range(256)) * 16
         self.firmware.write_bytes(self.data)
@@ -112,7 +112,7 @@ class UploadScriptTest(unittest.TestCase):
     def test_missing_firmware_does_not_build(self):
         self.firmware.unlink()
         # Never substitute S3 firmware or a stale build at the former P4 path.
-        for name in ["build/s3/heisha_panel_s3.bin", "build/heisha_panel.bin"]:
+        for name in ["build/s3/heisha_panel_s3.bin", "build/heisha_panel.bin", "build/p4/heisha_panel.bin"]:
             other = self.root / name
             other.parent.mkdir(parents=True, exist_ok=True)
             other.write_bytes(b"not-the-selected-p4-firmware")

@@ -51,7 +51,7 @@ const path=require('node:path');
      values.forEach((v,j)=>buf.writeUInt16LE(Math.round(v),i*40+4+j*2));
     }
     await route.fulfill({body:buf,headers:{'X-History-Start':String(Math.floor(Date.now()/60000)-100*1440)},contentType:'application/octet-stream'});
-   }else if(url.pathname==='/api/status')await route.fulfill({json:{ready:true,version:'test',slot:'ota_0',firmware:'heisha_panel.bin',capacity:8388608}});
+   }else if(url.pathname==='/api/status')await route.fulfill({json:{ready:true,version:'test',slot:'ota_0',firmware:'heisha_panel_p4.bin',capacity:8388608}});
    else if(['/','/update'].includes(url.pathname)) await route.fulfill({path:path.resolve(__dirname,'../main',url.pathname==='/'?'graphs.html':'ota.html')});
    else await route.abort();
   });

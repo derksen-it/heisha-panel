@@ -89,7 +89,7 @@ jobs:
           - target: s3
             firmware: heisha_panel_s3.bin
           - target: p4
-            firmware: heisha_panel.bin
+            firmware: heisha_panel_p4.bin
     steps:
       - uses: actions/checkout@v4
         with:
@@ -134,14 +134,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          files=(heisha_panel.bin heisha_panel_s3.bin heisha_panel_p4_factory.bin heisha_panel_s3_factory.bin)
+          files=(heisha_panel_p4.bin heisha_panel_s3.bin heisha_panel_p4_factory.bin heisha_panel_s3_factory.bin)
           for file in "${files[@]}"; do test -s "$file"; done
           python3 - "${GITHUB_REF_NAME#v}" <<'PY'
           import sys
           from pathlib import Path
-          for board, app in (("p4", "heisha_panel"), ("s3", "heisha_panel_s3")):
+          for board in ("p4", "s3"):
+              app = f"heisha_panel_{board}"
               image = Path(app + ".bin").read_bytes()
-              factory = Path(f"heisha_panel_{board}_factory.bin").read_bytes()
+              factory = Path(app + "_factory.bin").read_bytes()
               # ESP-IDF app descriptor starts after the image and first segment headers.
               if image[48:80].split(b"\0")[0] != sys.argv[1].encode() or image[80:112].split(b"\0")[0] != app.encode():
                   sys.exit(f"Unexpected version or project for {board}")

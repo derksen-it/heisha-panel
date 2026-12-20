@@ -1,7 +1,7 @@
 # Heisha Panel — development guidelines
 
 Use **Heisha Panel** for the product and Panasonic Aquarea for the heat pumps.
-Use `heisha_panel` (P4) and `heisha_panel_s3` (S3) as ESP-IDF project names.
+Use `heisha_panel_p4` (P4) and `heisha_panel_s3` (S3) as ESP-IDF project names.
 Panel coordination and preferences use `heisha_panel/<prefix>/`. Keep the
 HeishaMon prefix and external sensor topics independent of the product name.
 The Android application ID is `org.heisha.panel`.
@@ -572,7 +572,7 @@ context in future sessions; later user instructions take precedence.
   directories. Do not mix these configurations or use `set-target` to switch chips
   within the same build directory.
 - `tools/upload.sh [p4|s3] <ip-address|url>` uses curl to upload only the selected build
-  (`build/p4/heisha_panel.bin` or `build/s3/heisha_panel_s3.bin`); omitted profile
+  (`build/p4/heisha_panel_p4.bin` or `build/s3/heisha_panel_s3.bin`); omitted profile
   defaults to P4 for backward compatibility. **This script must not build firmware** or activate
   ESP-IDF. No automatic retries; check an uncertain outcome before trying again.
 

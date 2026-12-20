@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 class DeployTest(unittest.TestCase):
     profile = "s3"
     firmware = "heisha_panel_s3.bin"
-    other_firmware = "heisha_panel.bin"
+    other_firmware = "heisha_panel_p4.bin"
     ip = "192.0.2.1"
 
     def setUp(self):
@@ -83,9 +83,15 @@ tail -n +2 replies > remaining && mv remaining replies'''),
 
 class DeployP4Test(DeployTest):
     profile = "p4"
-    firmware = "heisha_panel.bin"
+    firmware = "heisha_panel_p4.bin"
     other_firmware = "heisha_panel_s3.bin"
     ip = "192.0.2.2"
+
+    def test_original_p4_requires_usb(self):
+        result = self.deploy(dict(self.before, firmware="heisha_panel.bin"))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("USB", result.stderr)
+        self.assertFalse(self.uploads.exists())
 
     def test_p4_reverse_slot_and_mask(self):
         self.environment["GITHUB_ACTIONS"] = "true"
