@@ -32,7 +32,8 @@ once the panel knows the time.
   double-click a graph to return to the selected period.
 - Point at a graph or touch it to read the same minute across all graphs.
   Hover over a legend label to highlight its line. Select the label to
-  hide or restore the line. Use the expand button
+  hide or restore the line. Your browser remembers hidden lines for each
+  panel when you reload the page. Use the expand button
   beside a title for one graph or the button beside **Latest** for all graphs.
   Both views keep the browser controls visible. Press **Esc** or select
   **×** to close the expanded view.
@@ -76,7 +77,9 @@ speed on the right. **Tank valve** indicates the valve position.
 Each panel collects its own history even while another panel controls the
 heat pump. Allow time for clock synchronization and the first measurements.
 The page refreshes every minute. A flat line represents a steady reading.
-Gaps indicate unavailable data. Changes shorter than a minute can be missed.
+When exactly one minute is missing between readings, the graph and tooltip
+repeat the previous value. Longer gaps stay blank. COP averages use only
+recorded measurements. Changes shorter than a minute can be missed.
 
 When storage fills up, the panel replaces the oldest readings automatically.
 With the entire data partition available, one reading per minute gives about

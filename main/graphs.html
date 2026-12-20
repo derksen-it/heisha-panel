@@ -83,15 +83,18 @@ body.focus #live{display:none}
 'use strict';
 const byId=id=>document.getElementById(id);
 const period=byId('period'), note=byId('note'), grid=document.querySelector('main');
-// Remember the range, not a fixed timestamp, so rolling periods stay current.
-const periodKey='heisha.graphs.period';
-try{
-  const saved=localStorage.getItem(periodKey);
-  if(Array.from(period.options).some(option=>option.value===saved)) period.value=saved;
-}catch{ /* Storage may be disabled in this browser. */ }
-function rememberPeriod(){
-  try{localStorage.setItem(periodKey,period.value)}catch{ /* Keep the selection in this tab. */ }
+function preference(key){
+  try{return localStorage.getItem(key)}catch{return null}
 }
+function remember(key,value){
+  try{
+    if(value===null)localStorage.removeItem(key);
+    else localStorage.setItem(key,value);
+  }catch{ /* Keep the selection in this tab when storage is blocked. */ }
+}
+// Remember the range, not a fixed timestamp, so rolling periods stay current.
+const periodKey='heisha.graphs.period', savedPeriod=preference(periodKey);
+if(Array.from(period.options).some(option=>option.value===savedPeriod))period.value=savedPeriod;
 const minute=60000, now=()=>Math.floor(Date.now()/minute);
 const stamp=(t,options)=>new Date(t*minute).toLocaleString('en-GB',options);
 const dateTime=t=>stamp(t,{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'});
@@ -189,7 +192,7 @@ function navigate(n){
       period.value.includes('week')?['this-week','last-week']:['today','yesterday'];
     const delta=shift+n-pair.indexOf(period.value);
     period.value=pair[delta<0?1:0];
-    rememberPeriod();
+    remember(periodKey,period.value);
     shift=Math.min(0,delta+1);
   }
   zoom=null; load();
@@ -197,13 +200,13 @@ function navigate(n){
 function latest(){
   shift=0; anchor=null; zoom=null;
   period.value=period.value.replace('last-','this-').replace('yesterday','today');
-  rememberPeriod();
+  remember(periodKey,period.value);
   load();
 }
 byId('back').onclick=()=>navigate(-1);
 byId('forward').onclick=()=>navigate(1);
 byId('latest').onclick=latest;
-period.onchange=()=>{rememberPeriod();shift=0;anchor=null;zoom=null;load()};
+period.onchange=()=>{remember(periodKey,period.value);shift=0;anchor=null;zoom=null;load()};
 byId('reset').onclick=()=>{zoom=null;load()};
 function decode(data,destination=rows){
   const view=new DataView(data);
@@ -248,21 +251,22 @@ function decode(data,destination=rows){
 }
 // Equal one-minute samples let us divide summed watts directly. Use
 // validated COP minutes only and never treat a missing minute as zero.
+function validCop(row){return row?.[16]!=null && row[10]>0 && row[11]>0}
 function copAverages(a,b){
-  const totals=new Map(),rolling=[0,0],first=Math.max(start,a-59);
+  const totals=new Map(),rolling=[0,0],first=Math.max(start,a-60);
   function add(pair,row,sign=1){
     pair[0]+=sign*row[10];
     pair[1]+=sign*row[11];
   }
-  function valid(row){return row?.[16]!=null && row[10]>0 && row[11]>0}
   for(let t=first;t<b;t++){
     const row=rows.get(t),expired=rows.get(t-60);
-    if(t-60>=first && valid(expired))add(rolling,expired,-1);
+    if(t-60>=first && validCop(expired))add(rolling,expired,-1);
     if(!row)continue;
-    if(!valid(row)){row[26]=null;continue}
+    if(!validCop(row)){row[26]=null;continue}
     add(rolling,row);
-    if(t<a)continue;
+    if(t<a-1)continue;
     row[26]=rolling[1]/rolling[0];
+    if(t<a)continue;
     const group=row[14]===1?'Tank':row[14]!==0||row[24]==null?null:
       [1,5,7,8].includes(row[24])?'Cooling':'Heating';
     for(const key of ['Average',group]){
@@ -344,6 +348,18 @@ document.addEventListener('keydown',e=>{
   }
 });
 let hoverMinute=null;
+// Display only. Both neighbours must be real readings of the same series.
+function graphValue(t,i){
+  const row=rows.get(t), value=row?.[i];
+  if(value!=null)return value;
+  // A recorded minute can intentionally have no COP or use a different unit.
+  if(row && (i===16 || i===26 || i===27 || i===28))return null;
+  const previous=rows.get(t-1)?.[i];
+  // The next minute can be outside the zoom, where rolling COP is not computed.
+  const next=rows.get(t+1);
+  if(previous==null)return null;
+  return (i===26 ? validCop(next) : next?.[i]!=null) ? previous : null;
+}
 function hover(t){
   if(t===hoverMinute)return;
   hoverMinute=t;
@@ -369,7 +385,9 @@ function create([title,...series]){
   const lines=series.map(([i,name,unit,step],j)=>{
     const button=document.createElement('button');
     card.querySelector('.legend').append(button);
-    button.style.setProperty('--line',colors[j]);button.ariaPressed='true';
+    const hiddenKey='heisha.graphs.hidden.'+title+'.'+i;
+    button.style.setProperty('--line',colors[j]);
+    button.ariaPressed=String(preference(hiddenKey)!=='1');
     button.onpointerenter=e=>{
       if(e.pointerType==='touch'||series.length===1)return;
       hoveredButton=button;
@@ -380,7 +398,12 @@ function create([title,...series]){
       hoveredButton=null;
       draw();
     };
-    button.onclick=()=>{button.ariaPressed=String(button.ariaPressed!=='true');draw()};
+    button.onclick=()=>{
+      const hide=button.ariaPressed==='true';
+      button.ariaPressed=String(!hide);
+      remember(hiddenKey,hide?'1':null);
+      draw();
+    };
     return {i,name,unit,step,button,color:colors[j]};
   });
   const selection=document.createElement('div');
@@ -395,7 +418,7 @@ function create([title,...series]){
     tip.hidden=!visible.length;
     guide.style.left=x(t)+'px';
     tip.textContent=[label,...visible.map(l=>{
-      const v=rows.get(t)?.[l.i];
+      const v=graphValue(t,l.i);
       return l.name+'   '+(v==null?'—':l.unit==='On/off'?(v?'On':'Off'):l.unit?v+' '+l.unit:v.toFixed(2));
     })].join('\n');
   }
@@ -416,7 +439,7 @@ function create([title,...series]){
       for(const line of lines){
         line.button.hidden=true;
         for(let t=a;t<b;t++){
-          if(rows.get(t)?.[line.i]!=null){line.button.hidden=false;break}
+          if(graphValue(t,line.i)!=null){line.button.hidden=false;break}
         }
       }
     }
@@ -431,7 +454,7 @@ function create([title,...series]){
       let lo=Infinity,hi=-Infinity;
       for(const l of visible.filter(l=>l.unit===unit)){
         for(let t=a;t<b;t++){
-          const v=rows.get(t)?.[l.i];if(v==null)continue;
+          const v=graphValue(t,l.i);if(v==null)continue;
           lo=Math.min(lo,v);hi=Math.max(hi,v);
         }
       }
@@ -476,12 +499,12 @@ function create([title,...series]){
       ctx.beginPath();ctx.strokeStyle=l.color;ctx.lineWidth=1.8;ctx.lineJoin='round';
       let previous=null;
       for(let t=a;t<b;t++){
-        const v=rows.get(t)?.[l.i];
+        const v=graphValue(t,l.i);
         if(v==null){previous=null;continue}
         const y=scale.y(v);
         if(previous==null)ctx.moveTo(x(t),y);
         else ctx.lineTo(x(t),y);
-        if(t===b-1||rows.get(t+1)?.[l.i]==null)ctx.lineTo(Math.min(right,Math.max(x(t)+1.8,x(t+1))),y);
+        if(t===b-1||graphValue(t+1,l.i)==null)ctx.lineTo(Math.min(right,Math.max(x(t)+1.8,x(t+1))),y);
         else if(l.step)ctx.lineTo(x(t+1),y);
         previous=v;
       }

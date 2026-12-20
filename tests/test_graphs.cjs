@@ -88,6 +88,30 @@ const path=require('node:path');
   assert.deepEqual(await page.evaluate(()=>['2026-03-29','2026-10-25'].map(day=>{
     const [a,b]=bounds('today',0,Date.parse(day+'T12:00Z')/60000);return (b-a)/60;
   })),[23,25]);
+  // Simulate an interrupted minute during a restart without altering stored readings.
+  const {tip,...gaps}=await page.evaluate(()=>{
+    const saved=rows;
+    rows=new Map(saved);
+    const t=start+5;
+    const previousRolling=rows.get(t-1)[26];
+    rows.delete(t);
+    zoom=[t,t+2];render();hover(t);
+    const result={
+      tip:document.querySelector('.tip').textContent,
+      average:document.querySelector('.averages strong').textContent,
+      instant:graphValue(t,16),rolling:graphValue(t,26)===previousRolling,stored:rows.has(t),
+      zero:graphValue(t,14),singleField:graphValue(start+7,17),
+      first:graphValue(start-1,0),last:graphValue(end,0),
+      invalidCop:graphValue(start+3,16),differentUnit:graphValue(start+1,27)
+    };
+    rows.delete(t+1);
+    result.long=[graphValue(t,0),graphValue(t+1,0)];
+    hover(null);rows=saved;zoom=null;render();
+    return result;
+  });
+  assert.match(tip,/Instant +4.00/);
+  assert.deepEqual(gaps,{average:'5.00',instant:4,rolling:true,stored:false,
+    zero:0,singleField:19.25,first:null,last:null,invalidCop:null,differentUnit:null,long:[null,null]});
   if(process.env.GRAPH_SCREENSHOT)await page.screenshot({path:process.env.GRAPH_SCREENSHOT});
   await page.click('#back');await ready();
   assert.equal(await page.isDisabled('#forward'),false);
@@ -123,6 +147,20 @@ const path=require('node:path');
       return false;
     });
   });
+  const cop=page.locator('article').first().locator('.legend button');
+  const instant=cop.first();
+  await instant.click();
+  await flow.click();
+  await page.reload();await ready();
+  assert.equal(await instant.getAttribute('aria-pressed'),'false');
+  assert.equal(await cop.nth(1).getAttribute('aria-pressed'),'true');
+  assert.deepEqual(await brightLines(),[false,true,true]);
+  await instant.click();
+  await flow.click();
+  await page.reload();await ready();
+  await water.locator('h2').hover();
+  assert.equal(await instant.getAttribute('aria-pressed'),'true');
+  assert.deepEqual(await brightLines(),[true,true,true]);
   await flow.hover();
   assert.deepEqual(await brightLines(),[true,false,false]);
   await flow.click();
@@ -201,6 +239,8 @@ const path=require('node:path');
   await page.reload();await ready();
   await page.selectOption('#period','3h');await ready();
   assert.equal(await page.evaluate(()=>end-start),180);
+  await instant.click();
+  assert.equal(await instant.getAttribute('aria-pressed'),'false');
   assert.deepEqual(errors,[]);
   console.log('Graph decoding, weighted COP, hover, periods, DST, zoom, layout, empty history and update link passed.');
  }finally{await browser.close()}
