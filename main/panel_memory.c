@@ -19,6 +19,17 @@ static void log_heap(const char *name, uint32_t caps)
              info.largest_free_block, info.total_allocated_bytes);
 }
 
+void panel_memory_start(void)
+{
+    log_heap("startup internal", MALLOC_CAP_INTERNAL);
+    log_heap("startup PSRAM", MALLOC_CAP_SPIRAM);
+    if (heap_caps_monitor_local_minimum_free_size_start() == ESP_OK) {
+        ESP_LOGI(TAG, "Post-startup heap monitoring started");
+    } else {
+        ESP_LOGW(TAG, "Could not reset heap minima, retaining boot measurements");
+    }
+}
+
 void panel_memory_log(void)
 {
     log_heap("internal", MALLOC_CAP_INTERNAL);
@@ -38,20 +49,25 @@ void panel_memory_log(void)
     // TaskStatus_t borrows each name from its task. Hold the same recursive
     // kernel lock as uxTaskGetSystemState until the names are copied, so a
     // task exiting on the other core cannot invalidate them during logging.
+    configRUN_TIME_COUNTER_TYPE clock_ticks = 0;
     prvTakeKernelLock();
-    const UBaseType_t count = uxTaskGetSystemState(tasks, capacity, NULL);
+    const UBaseType_t count = uxTaskGetSystemState(tasks, capacity, &clock_ticks);
     for (UBaseType_t i = 0; i < count; ++i) {
         memcpy(names[i], tasks[i].pcTaskName, sizeof(names[i]));
         names[i][sizeof(names[i]) - 1] = '\0';
     }
     prvReleaseKernelLock();
 
+    // Compare successive snapshots on the host. Each core has its own idle task.
     if (!count) ESP_LOGW(TAG, "Skipping stack report, task list grew during sampling");
+    else ESP_LOGI(TAG, "clock_ticks=%llu counter_bits=%u", (unsigned long long)clock_ticks,
+                  (unsigned)(sizeof(clock_ticks) * 8));
     for (UBaseType_t i = 0; i < count; ++i) {
-        ESP_LOGI(TAG, "task=%s id=%u stack=%s stack_min_free=%zu bytes", names[i],
+        ESP_LOGI(TAG, "task=%s id=%u stack=%s stack_min_free=%zu bytes runtime_ticks=%llu", names[i],
                  (unsigned)tasks[i].xTaskNumber,
                  esp_ptr_external_ram(tasks[i].pxStackBase) ? "PSRAM" : "internal",
-                 tasks[i].usStackHighWaterMark * sizeof(StackType_t));
+                 tasks[i].usStackHighWaterMark * sizeof(StackType_t),
+                 (unsigned long long)tasks[i].ulRunTimeCounter);
     }
     heap_caps_free(tasks);
 }

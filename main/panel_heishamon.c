@@ -70,6 +70,7 @@ static const panel_hm_definition_t definitions[PANEL_HM_PARAMETER_COUNT] = {
     [PANEL_HM_TANK_TARGET] = {"main/DHW_Target_Temp", "TOP9", 20, 75, false},
     [PANEL_HM_OUTDOOR_TEMP] = {"main/Outside_Temp", "TOP14", -60, 65, false},
     [PANEL_HM_FLOW_RATE] = {"main/Pump_Flow", "TOP1", 0, 200, false},
+    [PANEL_HM_PUMP_SPEED] = {"main/Pump_Speed", "TOP65", 0, 20000, true},
     [PANEL_HM_COMPRESSOR] = {"main/Compressor_Freq", "TOP8", 0, 200, true},
     [PANEL_HM_POWER_STATE] = {"main/Heatpump_State", "TOP0", 0, 1, true},
     [PANEL_HM_VALVE] = {"main/ThreeWay_Valve_State", "TOP20", 0, 1, true},
@@ -180,6 +181,11 @@ static panel_hm_reading_t local_room_target;
 static uint64_t room_control_revision;
 static bool target_pending;
 
+static panel_hm_reading_t effective_room_target(void)
+{
+    return *target_model.selected ? target_model.temperature : local_room_target;
+}
+
 static void clear_brake(void)
 {
     memset(&model.brake, 0, sizeof(model.brake));
@@ -190,7 +196,7 @@ static void clear_brake(void)
 void panel_brake_sent(int previous, bool returning, uint64_t configuration, uint64_t session, uint64_t feedback)
 {
     pthread_mutex_lock(&mutex);
-    panel_hm_reading_t target = *target_model.selected ? target_model.temperature : local_room_target;
+    panel_hm_reading_t target = effective_room_target();
     if (curve_auto && target.known && configuration == room_control_revision &&
         session == model.mqtt_generation && previous > -5 && previous <= 5) {
         // The receive thread may already have processed the reply.
@@ -471,7 +477,7 @@ static bool external_receive_locked(panel_room_snapshot_t *source, const char *t
             (valid && source->temperature.value != value)))
             target_changed(reading, source->temperature.known && !replay);
         if (!target) {
-            panel_hm_reading_t goal = *target_model.selected ? target_model.temperature : local_room_target;
+            panel_hm_reading_t goal = effective_room_target();
             bool drop = valid && !replay && curve_auto && !curve_sync_pending && !cv_warming_up(now) &&
                 source->temperature.known && goal.known &&
                 source->temperature.value > goal.value && value == goal.value;
@@ -480,7 +486,7 @@ static bool external_receive_locked(panel_room_snapshot_t *source, const char *t
         source->temperature = reading;
         if (target && valid) shared_target_tenths = (int)lroundf(value * 10);
         if (!target && powerful_edit &&
-            !exceeds_powerful_threshold(*target_model.selected ? target_model.temperature : local_room_target))
+            !exceeds_powerful_threshold(effective_room_target()))
             powerful_edit = 0;
     }
     size_t index = 0;
@@ -578,16 +584,11 @@ void panel_target_snapshot(panel_room_snapshot_t *snapshot)
     pthread_mutex_unlock(&mutex);
 }
 
-void panel_target_local(int tenths)
-{
-    panel_target_apply(tenths, true);
-}
-
 void panel_target_apply(int tenths, bool live_edit)
 {
     if (tenths < 50 || tenths > 350) return;
     pthread_mutex_lock(&mutex);
-    panel_hm_reading_t previous = *target_model.selected ? target_model.temperature : local_room_target;
+    panel_hm_reading_t previous = effective_room_target();
     local_room_target = (panel_hm_reading_t){.known = true, .value = tenths / 10.0f};
     if (!previous.known || previous.value != local_room_target.value)
         target_changed(local_room_target, live_edit);
@@ -679,12 +680,29 @@ void panel_target_restore_local(int tenths, bool known)
     pthread_mutex_unlock(&mutex);
 }
 
+void panel_room_history_snapshot(uint64_t now_ms, panel_room_history_t *out)
+{
+    pthread_mutex_lock(&mutex);
+    expire_meters(now_ms);
+    *out = (panel_room_history_t){
+        .temperature = room_model.temperature,
+        .target = effective_room_target(),
+        .curve_auto = curve_auto,
+    };
+    const panel_room_sensor_t *sensor = room_sensor(room_model.selected);
+    if (sensor && sensor->local_meter) {
+        out->local_meter = true;
+        out->meter = sensor->meter;
+    }
+    pthread_mutex_unlock(&mutex);
+}
+
 void panel_room_control_input(panel_room_control_input_t *input)
 {
     pthread_mutex_lock(&mutex);
     expire_meters(panel_now_ms());
     input->temperature = room_model.temperature;
-    input->target = *target_model.selected ? target_model.temperature : local_room_target;
+    input->target = effective_room_target();
     input->configuration_revision = room_control_revision;
     input->brake_saved = curve_auto && model.brake.confirmed && input->target.known &&
         model.brake.target_tenths == lroundf(input->target.value * 10);

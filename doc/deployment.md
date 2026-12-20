@@ -9,7 +9,7 @@ new board, start with [USB installation](build.md#install-on-your-board-over-usb
 
 1. [Build the firmware](build.md) for your board. The upload script uses
    the existing build in `build/p4/` or `build/s3/`.
-2. Open the panel's IP address in a browser. Check the board, note the
+2. Open the panel's IP address in a browser and select **Update**. Check the board, note the
    active slot and wait for **Ready to update**.
 3. From the project directory, run **only the command for your board**.
    Replace the example IP with yours. Keep the panel powered and use a

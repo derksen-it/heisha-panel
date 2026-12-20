@@ -63,8 +63,6 @@ void app_main(void)
 #if CONFIG_HEISHA_OTA_ENABLED
     ESP_ERROR_CHECK(panel_ota_start());
 #endif
-#if CONFIG_IDF_TARGET_ESP32S3
     ESP_LOGI("panel_memory", "task=main stack_min_free=%zu bytes",
              uxTaskGetStackHighWaterMark(NULL) * sizeof(StackType_t));
-#endif
 }

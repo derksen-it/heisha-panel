@@ -11,15 +11,13 @@ list(APPEND heisha_sources "${heisha_main}/panel_switchbot.c" "${heisha_main}/pa
 list(APPEND heisha_requires bt)
 if(IDF_TARGET STREQUAL "esp32p4")
     list(APPEND heisha_requires esp_hosted)
-elseif(IDF_TARGET STREQUAL "esp32s3")
-    list(APPEND heisha_sources "${heisha_main}/panel_memory.c")
 endif()
 set(heisha_embedded "")
 
 if(IDF_TARGET STREQUAL "esp32p4" OR IDF_TARGET STREQUAL "esp32s3")
-    list(APPEND heisha_sources "${heisha_main}/panel_ota.c" "${heisha_main}/ota_upload.c")
-    list(APPEND heisha_requires app_update esp_app_format esp_http_server)
-    list(APPEND heisha_embedded "${heisha_main}/ota.html")
+    list(APPEND heisha_sources "${heisha_main}/panel_ota.c" "${heisha_main}/ota_upload.c" "${heisha_main}/panel_history.c" "${heisha_main}/panel_memory.c")
+    list(APPEND heisha_requires app_update esp_app_format esp_http_server esp_partition esp_rom)
+    list(APPEND heisha_embedded "${heisha_main}/ota.html" "${heisha_main}/graphs.html")
 else()
     message(FATAL_ERROR "Heisha Panel supports only ESP32-P4 and ESP32-S3.")
 endif()
@@ -30,6 +28,10 @@ idf_component_register(
     PRIV_REQUIRES ${heisha_requires}
     EMBED_TXTFILES ${heisha_embedded}
 )
+
+# Both board Kconfig files include this shared file via rsource. Track it
+# explicitly so incremental builds regenerate sdkconfig after shared edits.
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${heisha_main}/Kconfig.projbuild")
 
 if(IDF_TARGET STREQUAL "esp32p4")
     # Read the C6 capabilities from the pinned ESP-Hosted transport before starting NimBLE.

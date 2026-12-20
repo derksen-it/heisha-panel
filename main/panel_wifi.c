@@ -24,11 +24,28 @@ static const EventBits_t RECONNECT = BIT0;
 static EventGroupHandle_t events;
 static atomic_int state = PANEL_WIFI_STARTING;
 static atomic_bool started, clock_ready;
+static atomic_uint sntp_start_ms;
+static atomic_bool sntp_started;
+#if CONFIG_IDF_TARGET_ESP32P4
+#define SNTP_DELAY_MS 3000
+#else
+#define SNTP_DELAY_MS 0
+#endif
+
+static uint64_t now_ms(void)
+{
+    return (uint64_t)esp_timer_get_time() / 1000;
+}
 
 static void synchronized_time(struct timeval *now)
 {
     (void)now;
-    atomic_store(&clock_ready, true);
+    if (!atomic_exchange(&clock_ready, true)) {
+        ESP_LOGI(TAG, "First NTP sync after %lu ms from IP acquisition",
+                 (unsigned long)((uint32_t)now_ms() - sntp_start_ms));
+    } else {
+        ESP_LOGI(TAG, "NTP clock refreshed");
+    }
 }
 
 bool panel_time_synchronized(void)
@@ -39,11 +56,6 @@ bool panel_time_synchronized(void)
 panel_wifi_state_t panel_wifi_state(void)
 {
     return atomic_load(&state);
-}
-
-static uint64_t now_ms(void)
-{
-    return (uint64_t)esp_timer_get_time() / 1000;
 }
 
 typedef struct {
@@ -145,6 +157,21 @@ static void scan_networks(void)
     portEXIT_CRITICAL(&lock);
 }
 
+static void start_sntp(void)
+{
+    // The S3 event handler and the retry worker must never initialize twice.
+    if (atomic_exchange(&sntp_started, true)) return;
+    static const char server[] = "pool.ntp.org";
+    esp_sntp_config_t config = ESP_NETIF_SNTP_DEFAULT_CONFIG(server);
+    config.sync_cb = synchronized_time;
+    ESP_LOGI(TAG, "Starting SNTP client for %s", server);
+    esp_err_t result = esp_netif_sntp_init(&config);
+    if (result != ESP_OK) {
+        ESP_LOGW(TAG, "SNTP init failed (%d), retrying while connected", result);
+        atomic_store(&sntp_started, false);
+    }
+}
+
 static void wifi_event(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
     (void)arg;
@@ -167,14 +194,25 @@ static void wifi_event(void *arg, esp_event_base_t base, int32_t id, void *data)
         }
         ESP_LOGW(TAG, "Wi-Fi connection or IP address lost, reconnecting");
     } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
-        static bool sntp_started;
-        if (!sntp_started) {
-            esp_sntp_config_t config = ESP_NETIF_SNTP_DEFAULT_CONFIG("pool.ntp.org");
-            config.sync_cb = synchronized_time;
-            sntp_started = esp_netif_sntp_init(&config) == ESP_OK;
-            if (!sntp_started) ESP_LOGW(TAG, "Cannot start network time, schedules waiting for clock sync");
-        }
         ip_event_got_ip_t *event = data;
+        if (!sntp_started) sntp_start_ms = (uint32_t)now_ms();
+        ESP_LOGI(TAG, "IP address: " IPSTR, IP2STR(&event->ip_info.ip));
+        esp_netif_dns_info_t dns;
+        if (esp_netif_get_dns_info(event->esp_netif, ESP_NETIF_DNS_MAIN, &dns) == ESP_OK &&
+            dns.ip.type == ESP_IPADDR_TYPE_V4 && dns.ip.u_addr.ip4.addr) {
+            ESP_LOGI(TAG, "Primary DNS server: " IPSTR, IP2STR(&dns.ip.u_addr.ip4));
+        } else {
+            ESP_LOGW(TAG, "No primary IPv4 DNS server reported at IP acquisition");
+        }
+        if (!sntp_started) {
+#if SNTP_DELAY_MS
+            ESP_LOGI(TAG, "Waiting %d ms before starting SNTP", SNTP_DELAY_MS);
+#else
+            start_sntp();
+#endif
+        } else {
+            ESP_LOGI(TAG, "SNTP already running, clock %s", panel_time_synchronized() ? "synchronized" : "pending");
+        }
         char ip[16];
         snprintf(ip, sizeof(ip), IPSTR, IP2STR(&event->ip_info.ip));
         portENTER_CRITICAL(&lock);
@@ -183,9 +221,8 @@ static void wifi_event(void *arg, esp_event_base_t base, int32_t id, void *data)
         xEventGroupClearBits(events, RECONNECT | LOST_IP);
         xEventGroupSetBits(events, GOT_IP);
         atomic_store(&state, PANEL_WIFI_CONNECTED);
-        ESP_LOGI(TAG, "IP address: " IPSTR, IP2STR(&event->ip_info.ip));
 #if CONFIG_HEISHA_OTA_ENABLED
-        ESP_LOGI(TAG, "Update page: http://" IPSTR "/", IP2STR(&event->ip_info.ip));
+        ESP_LOGI(TAG, "Update page: http://" IPSTR "/update", IP2STR(&event->ip_info.ip));
 #endif
     }
 }
@@ -229,6 +266,7 @@ static void wifi_task(void *argument)
     credentials_t active = saved;
     bool running = false, apply = true, trial = false;
     uint64_t next_connect = 0, deadline = 0;
+    uint64_t retry_sntp = 0;
     unsigned backoff_seconds = 5;
     for (;;) {
         portENTER_CRITICAL(&lock);
@@ -294,6 +332,16 @@ static void wifi_task(void *argument)
         const uint64_t now = now_ms();
         EventBits_t bits = xEventGroupGetBits(events);
         if (bits & GOT_IP) {
+            // The S3 tries immediately in the IP callback. Only failed
+            // initialization needs a retry here. lwIP handles packet loss.
+            const uint32_t delay = SNTP_DELAY_MS ? SNTP_DELAY_MS : 5000;
+            if (!sntp_started && now >= retry_sntp) {
+                uint32_t acquired = atomic_load(&sntp_start_ms);
+                if ((uint32_t)now_ms() - acquired >= delay && panel_wifi_state() == PANEL_WIFI_CONNECTED) {
+                    start_sntp();
+                    retry_sntp = now + 5000;
+                }
+            }
             if (trial) {
                 bool stored = storage(&active, true);
                 if (stored) saved = active;

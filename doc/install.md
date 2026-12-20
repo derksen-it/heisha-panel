@@ -29,8 +29,8 @@ upload firmware without a password. Keep the panel powered throughout.
 
 1. Open **Settings → Wi-Fi** and note the panel's IP address. You can also
    find it in your router's device list or the `Update page` line in the USB log.
-2. On the same network, open the panel's address in a browser, for example
-   `http://192.168.1.50/`. Write down the active slot, `ota_0` or `ota_1`.
+2. On the same network, open the panel's address in a browser and select **Update**
+   in the top bar, or open `/update` directly. Write down the active slot, `ota_0` or `ota_1`.
 3. Wait for **Ready to update.** Select the application file and click
    **Install update**. The panel checks the file and restarts.
 4. Reopen the page. Wait for **Ready to update** and confirm the other slot

@@ -433,6 +433,9 @@ static void test_target_topics(void)
     assert(panel_target_select(topic));
     panel_target_snapshot(&target);
     assert(target.count == 1 && target.temperature.known && fabsf(target.temperature.value - 21.6f) < .001f);
+    panel_room_history_t history;
+    panel_room_history_snapshot(100, &history);
+    assert(history.target.known && history.target.value == target.temperature.value);
     assert(panel_heishamon_receive("sensors/other/target_temperature", "25", 2, 101));
     panel_target_snapshot(&target);
     assert(fabsf(target.temperature.value - 21.6f) < .001f);
@@ -443,7 +446,7 @@ static void test_target_topics(void)
     }
     assert(panel_heishamon_receive(topic, "21\0x", 4, 110));
     panel_target_snapshot(&target); assert(!target.temperature.known);
-    panel_target_local(205);
+    panel_target_apply(205, true);
     panel_target_snapshot(&target); assert(target.temperature.known && target.temperature.value == 20.5f);
     assert(panel_heishamon_receive(topic, "22", 2, 111));
     panel_target_snapshot(&target); assert(target.temperature.value == 22);
@@ -481,7 +484,7 @@ static void test_room_control_input(void)
     panel_target_restore_local(190, true);
     panel_room_control_input(&input);
     assert(input.target.value == 21); // Loading preferences cannot replace MQTT feedback.
-    panel_target_local(195);
+    panel_target_apply(195, true);
     panel_room_control_input(&input);
     assert(input.target.value == 19.5f);
     panel_heishamon_receive("sensors/control/target_temperature", "bad", 3, 203);
@@ -506,8 +509,8 @@ static void test_target_publication(void)
     assert(!panel_target_publication(topic, &tenths, false));
     panel_heishamon_receive(selected, "21", 2, 1000);
     assert(!panel_target_publication(topic, &tenths, false));
-    panel_target_local(215);
-    panel_target_local(220);
+    panel_target_apply(215, true);
+    panel_target_apply(220, true);
     assert(panel_target_publication(topic, &tenths, false));
     assert(!strcmp(topic, selected) && tenths == 220);
     panel_target_published(topic, 215);
@@ -519,14 +522,14 @@ static void test_target_publication(void)
     panel_room_snapshot_t state;
     panel_target_snapshot(&state);
     assert(state.temperature.known && state.temperature.value == 22);
-    panel_target_local(225);
+    panel_target_apply(225, true);
     panel_heishamon_receive(selected, "23", 2, 1001);
     assert(!panel_target_publication(topic, &tenths, false));
-    panel_target_local(235);
+    panel_target_apply(235, true);
     panel_target_select("sensors/other/target_temperature");
     assert(!panel_target_publication(topic, &tenths, false));
     panel_target_select(selected);
-    panel_target_local(245);
+    panel_target_apply(245, true);
     panel_heishamon_transport_lost();
     panel_heishamon_transport_lost();
     assert(panel_heishamon_receive_mqtt(selected, "20", 2, 1002, true));
@@ -544,7 +547,7 @@ static void test_target_publication(void)
     panel_target_snapshot(&state);
     assert(state.temperature.value == 21);
     panel_target_select("");
-    panel_target_local(250);
+    panel_target_apply(250, true);
     assert(!panel_target_publication(topic, &tenths, false));
 }
 

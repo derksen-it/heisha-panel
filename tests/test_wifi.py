@@ -15,7 +15,9 @@ with tempfile.TemporaryDirectory(prefix="panel-wifi-") as temp:
         path.parent.mkdir(exist_ok=True)
         path.touch()
     binary = directory / "wifi"
-    subprocess.run([*shlex.split(os.environ.get("HOST_CC", "cc")), "-std=c11",
-                    "-Wall", "-Wextra", "-Werror", "-I", temp, "-I", str(root / "main"),
-                    str(root / "tests/test_wifi.c"), "-o", str(binary)], check=True)
-    subprocess.run([str(binary)], check=True, timeout=5)
+    for board in ("ESP32S3", "ESP32P4"):
+        subprocess.run([*shlex.split(os.environ.get("HOST_CC", "cc")), "-std=c11", f"-DCONFIG_IDF_TARGET_{board}=1",
+                        "-Wall", "-Wextra", "-Werror", "-I", temp, "-I", str(root / "main"),
+                        str(root / "tests/test_wifi.c"), "-o", str(binary)], check=True)
+        subprocess.run([str(binary)], check=True, timeout=5)
+        subprocess.run([str(binary), "fail-first-sync-init"], check=True, timeout=5)

@@ -1,4 +1,5 @@
 #include "panel_ota.h"
+#include "panel_history.h"
 #include "panel_wifi.h"
 #include "ota_upload.h"
 
@@ -18,8 +19,9 @@
 #include "freertos/task.h"
 #include "sdkconfig.h"
 
-#if CONFIG_IDF_TARGET_ESP32S3
 #include "panel_memory.h"
+
+#if CONFIG_IDF_TARGET_ESP32S3
 #define PANEL_OTA_CHIP_ID ESP_CHIP_ID_ESP32S3
 #define PANEL_OTA_FILENAME "heisha_panel_s3.bin"
 #elif CONFIG_IDF_TARGET_ESP32P4
@@ -35,6 +37,7 @@ static atomic_uint gui_ticks;
 static atomic_bool upload_ready;
 static atomic_bool reboot_pending;
 static atomic_bool supervisor_started;
+extern const char graphs_page[] asm("_binary_graphs_html_start");
 extern const char ota_page[] asm("_binary_ota_html_start");
 
 typedef struct {
@@ -85,7 +88,7 @@ static esp_err_t page_get(httpd_req_t *request)
     httpd_resp_set_hdr(request, "Content-Security-Policy",
                        "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
                        "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
-    return httpd_resp_sendstr(request, ota_page);
+    return httpd_resp_sendstr(request, request->user_ctx);
 }
 
 static esp_err_t status_get(httpd_req_t *request)
@@ -234,7 +237,10 @@ static esp_err_t start_server(httpd_handle_t *server)
     esp_err_t result = httpd_start(server, &config);
     if (result != ESP_OK) return result;
     const httpd_uri_t routes[] = {
-        {.uri = "/", .method = HTTP_GET, .handler = page_get},
+        {.uri = "/", .method = HTTP_GET, .handler = page_get, .user_ctx = (void *)graphs_page},
+        {.uri = "/update", .method = HTTP_GET, .handler = page_get, .user_ctx = (void *)ota_page},
+        {.uri = "/api/history", .method = HTTP_GET, .handler = panel_history_get},
+        {.uri = "/api/live", .method = HTTP_GET, .handler = panel_live_get},
         {.uri = "/api/status", .method = HTTP_GET, .handler = status_get},
         {.uri = "/api/update", .method = HTTP_POST, .handler = update_post},
     };
@@ -257,9 +263,8 @@ static void supervisor(void *argument)
     const uint64_t started = now_ms(NULL);
     uint64_t last_gui = started, next_notice = started + 60000;
     unsigned previous_ticks = atomic_load(&gui_ticks);
-#if CONFIG_IDF_TARGET_ESP32S3
     uint64_t next_memory_log = 0;
-#endif
+    panel_history_init();
     bool boot_confirmed = false;
     for (;;) {
         const uint64_t now = now_ms(NULL);
@@ -292,6 +297,7 @@ static void supervisor(void *argument)
             boot_confirmed = true;
             atomic_store(&upload_ready, server != NULL);
             ESP_LOGI(TAG, "Startup checks passed; firmware confirmed");
+            panel_memory_start();
         }
         if (!boot_confirmed && now - started >= 60000 && (current_ticks == 0 || now - last_gui > 15000)) {
             result = ESP_ERR_TIMEOUT;
@@ -302,12 +308,11 @@ static void supervisor(void *argument)
             ESP_LOGW(TAG, "Firmware not yet confirmed; waiting for GUI/Wi-Fi. A reset will roll back pending OTA firmware.");
             next_notice = now + 60000;
         }
-#if CONFIG_IDF_TARGET_ESP32S3
         if (boot_confirmed && now >= next_memory_log) {
             panel_memory_log();
             next_memory_log = now + 60000;
         }
-#endif
+        if (boot_confirmed && atomic_load(&upload_ready)) panel_history_tick(now);
         vTaskDelay(pdMS_TO_TICKS(1000));
     }
 

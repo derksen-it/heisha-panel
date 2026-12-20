@@ -6,9 +6,9 @@ Panel coordination and preferences use `heisha_panel/<prefix>/`. Keep the
 HeishaMon prefix and external sensor topics independent of the product name.
 The Android application ID is `org.heisha.panel`.
 
-## Keep wall-mount out of Git
+## Keep wall-mount files out of Git
 
-Do not stage or commit any files under `wall-mount/` until the user
+Do not stage or commit the original `wall-mount/` files or their renamed equivalents `prints/wall-mount.py` and `prints/wall-mount.stl` until the user
 explicitly authorizes including that directory or specific files from it.
 General requests to commit all changes do not grant this permission.
 
@@ -151,7 +151,8 @@ only if the user explicitly requests it.
   discovery slots for meters and 16 for ordinary MQTT room sensors. Both
   use the shared `room_sensor` selection. Prioritize saved publishers when
   meter slots fill. Remove expired rows unless shared or selected.
-  Humidity, battery and RSSI are local, volatile display data.
+  Humidity, battery and RSSI stay local. The selected meter also supplies
+  these readings to the local history when received directly.
 - Settings → Bluetooth lists detected meters. Share is a per-panel boolean
   for each meter, default Off. Save enabled MAC addresses as one validated
   CSV of up to 16 uppercase 12-digit hex IDs in NVS `ble_share` (host test
@@ -535,11 +536,9 @@ context in future sessions; later user instructions take precedence.
   directly to it. Other MQTT clients must also be able to connect. An external
   broker is not required. The earlier proposal to use an external broker by
   default has been superseded by the supplied project description.
-- **Version 1 has no local history, SD logging, or historical charts.** The user
-  leaves history to **Homey**. The original request for microSD storage,
-  aggregation, and charts over 1/6/24 hours and 7/30 days is deferred. Do not add
-  these back as requirements for the first version. Homey remains supplementary,
-  not a dependency for control.
+- The December 20 request for web graphs supersedes previous no-history
+  notes. S3 and P4 record locally regardless of master role. Keep graphs
+  independent of Homey, external sensors and control logic. No SD card.
 - Custom firmware lives in the **standalone Git repository `heisha-panel`**,
   alongside the other repositories under `${HOME}/Projects/git/esp32/`.
   The project does not need to remain part of Waveshare or ESP-Brookesia.
@@ -637,8 +636,8 @@ context in future sessions; later user instructions take precedence.
   and ESP-WiFi-Remote 1.6.5, a local HTTP upload page, and rollback startup checks.
   Without a configured Wi-Fi SSID, the graphical demo still works and OTA is
   unavailable.
-- The OTA layout has two **8 MiB** application slots, otadata, NVS, and 7 MiB
-  SPIFFS. First installation requires USB with the new bootloader/partition table.
+- The OTA layout has two **8 MiB** application slots, otadata, NVS, and 15.875 MiB
+  of graph storage. First installation requires USB with the new bootloader/partition table.
   Normal OTA updates send only the application binary to the inactive slot.
 - Uploads are bounded and fully validated before slot selection. Firmware
   confirmation waits for a working GUI heartbeat and, if Wi-Fi is configured,
@@ -675,8 +674,8 @@ context in future sessions; later user instructions take precedence.
   boards listed above. Use ESP-IDF v6.1.1; see doc/build.md for build commands.
 - The current baseline is the shared thermostat home screen with Wi-Fi, local HTTP OTA,
   and rollback. Add functionality within the user's request. The first product
-  version will provide current readings and controls through HeishaMon, without
-  history, SD logging, or historical charts.
+  version will provide current readings and controls through HeishaMon, with
+  local web graphs.
 - The intended product works independently with its own MQTT broker. Homey can
   supplement it and is not required for control.
 - Before flashing, identify the actual chip revision, display variant, serial
@@ -919,12 +918,47 @@ context in future sessions; later user instructions take precedence.
   fresh. On actual mode/valve change, exclude earlier-cycle power values, allowing
   2 s for one decoded publication burst. There is no power integration/history.
 
-## S3 OTA layout — December 10, 2026
+## Local web graphs — December 20, 2026
 
-- Reserve exactly 1 MiB for data and maximize the two alternating OTA slots.
-  S3 now uses ota_0/ota_1 of 0x770000 bytes (7.4375 MiB) at 0x20000/0x790000;
-  storage is 1 MiB at 0xf00000 and ends at 16 MiB. Keep the existing NVS/PHY
-  locations; add 8 KiB otadata at 0x10000. No factory slot is retained.
+- Serve graphs at / and firmware installation at /update. Keep the existing
+  status and upload endpoints. Every physical panel samples its own validated
+  HeishaMon snapshot at most once per UTC minute after clock synchronization.
+  Graphs must never supply feedback to control or publish telemetry.
+  Expand one or all graphs inside the web page. Leave browser fullscreen
+  under user control. Never call requestFullscreen or exitFullscreen.
+- Both profiles dedicate the storage partition to a raw ring. The SPIFFS
+  subtype identifies the reserved space. Never mount or format it as a
+  filesystem. Each 4096-byte sector holds a header and 102 readings. Fill
+  all available sectors before recycling the oldest. Skip foreign sectors.
+  X-History-Capacity reports usable minute slots. Offline minutes
+  consume no slots. Each 40-byte record has a UTC
+  minute, 16 little-endian uint16 values and CRC32. Keep the graphs.html
+  decoder and panel_history.c in sync. Missing data must stay unknown.
+  Hot water uses the shared panel tank goal, including schedules. Store it
+  in whole degrees. Never plot the pump's TOP9 as the panel target.
+  Word 3 bit 15 marks extended rows except 0xffff. Bits 0–5 hold the tank
+  target minus 40 and bits 6–14 hold the effective room target in tenths.
+  In extended rows word 9 packs compressor Hz and RSSI + 128. Word 12 packs
+  centibar (10 bits), Curve Auto, CV warm-up and TOP4 (4 bits). Word 13
+  stores room hundredths + 5000 and defrost in the top two bits. Word 14
+  stores humidity and battery (7 bits each), then the two valve bits.
+  All ones within a field means unknown. RSSI requires valid humidity.
+  Only fresh local Bluetooth observations supply the selected meter details.
+  Store the validated panel COP only when cop_known is true. In word 15
+  bit 15 marks a combined value, bits 12–13 encode heating mode (2 unknown)
+  and bits 0–11 encode COP in hundredths. Check UINT16_MAX first.
+  Recover the oldest and newest valid headers independently on startup to
+  tolerate a reset between erasing the oldest sector and writing its header.
+- Run tests/test_history.py for simulated flash, rollover and corrupt rows.
+  Run tests/test_graphs.cjs with Node, playwright-core and Chrome for browser
+  navigation, clock changes, zoom, mobile layout and the update link.
+
+## S3 OTA layout — December 20, 2026
+
+- Keep two 5 MiB OTA slots at 0x20000 and 0x520000. Reserve the remaining
+  5.875 MiB for graph history at 0xa20000 through the end of the 16 MiB flash.
+  Preserve NVS at 0x9000, PHY at 0xf000 and 8 KiB otadata at 0x10000.
+  There is no factory slot.
 - Both IDF targets include the shared HTTP upload page, upload flow and startup
   confirmation supervisor. HEISHA_OTA_ENABLED selects bootloader rollback on
   both targets, including existing local sdkconfig files. OTA remains password
@@ -932,8 +966,7 @@ context in future sessions; later user instructions take precedence.
   status reports the correct application filename and exact slot capacity.
 - The first USB installation writes the bootloader, partition table, initial
   OTA selection data and application. Do not flash or
-  erase a board without explicit authorization. Reserved SPIFFS remains unused,
-  with no history, SD logging or database added.
+  erase a board without explicit authorization. The storage partition now holds the history ring.
 - tools/upload.sh accepts an explicit p4/s3 profile; its original address-only form
   still selects P4. Never build inside tools/upload.sh, guess another profile, or
   automatically retry an upload after an uncertain result.
@@ -962,7 +995,7 @@ context in future sessions; later user instructions take precedence.
   build was explicitly requested and passed, as recorded above.
 - Feature parity is required across desktop/P4/S3 for application behavior.
   Firmware OTA is now enabled on both boards; desktop uses native networking.
-  No local history, charting, SD/database logging or energy integration is wanted.
+  Local graphs use HeishaMon readings only. No SD logging or energy integration.
   Lifetime counters are read-only totals received from the pump, not accumulated
   locally. MQTT and OTA authentication are currently disabled by explicit request.
 - The custom thermostat currently monitors only. It sends no heat pump commands.

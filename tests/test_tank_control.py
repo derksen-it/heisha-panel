@@ -320,7 +320,7 @@ static void curve_case(const char *name) {
     }
     if (!strcmp(name,"curve_return_reset")) {
         room_reading("20.2"); tick(); expect(0,shift,-5); confirm();
-        panel_target_local(201); panel_target_local(200);
+        panel_target_apply(201, true); panel_target_apply(200, true);
         room_reading("20"); tick(); assert(sends==1);
         room_reading("19.9"); tick(); now_ms+=up_wait; tick(); expect(1,shift,-4);
         return;
@@ -589,10 +589,10 @@ static void curve_case(const char *name) {
         }
         if (!strcmp(name,"curve_cycle_powerful")) {
             feedback("Powerful_Mode_Time","0");
-            panel_target_local(215); tick(); expect(1,command,4); confirm();
+            panel_target_apply(215, true); tick(); expect(1,command,4); confirm();
             tick(); expect(2,"SetPowerfulMode",3); confirm(); return;
         }
-        if (!strcmp(name,"curve_cycle_new_target")) panel_target_local(205);
+        if (!strcmp(name,"curve_cycle_new_target")) panel_target_apply(205, true);
         else room_reading("20");
         tick(); expect(1,command,heat ? 1 : 4);
         panel_heishamon_snapshot(now_ms,&view);
@@ -617,7 +617,7 @@ static void curve_case(const char *name) {
     }
     if (!strcmp(name,"curve_powerful")) {
         feedback("Powerful_Mode_Time","0");
-        panel_target_local(215); tick(); expect(0,"SetPowerfulMode",3); confirm();
+        panel_target_apply(215, true); tick(); expect(0,"SetPowerfulMode",3); confirm();
         tick(); expect(1,shift,5); confirm();
         room_reading("21.0"); tick(); expect(2,"SetPowerfulMode",0); confirm();
         room_reading("21.5"); tick(); expect(3,shift,4); confirm();
@@ -681,7 +681,7 @@ static void curve_case(const char *name) {
     }
     if (!strcmp(name,"curve_target_change")) {
         room_reading("19.6"); now_ms+=up_wait; tick(); expect(0,shift,1); confirm();
-        panel_target_local(175); room_reading("17.6"); tick(); assert(sends==1);
+        panel_target_apply(175, true); room_reading("17.6"); tick(); assert(sends==1);
         now_ms+=down_wait-1; tick(); assert(sends==1);
         ++now_ms; tick(); expect(1,shift,0);
         return;
@@ -901,12 +901,12 @@ int main(int argc, char **argv) {
         const char *topic = "sensors/room/target_temperature";
         assert(panel_target_select(topic));
         panel_master_test_allowed = false;
-        panel_target_local(200); tick(); assert(target_attempts == 1 && last_target == 200);
+        panel_target_apply(200, true); tick(); assert(target_attempts == 1 && last_target == 200);
         now_ms += 4999; tick(); assert(target_attempts == 1);
         bool incoming = !strcmp(scenario, "target_retry_incoming");
         bool newer = !strcmp(scenario, "target_retry_newer");
         if (incoming) assert(panel_heishamon_receive(topic, "21", 2, now_ms));
-        if (newer) panel_target_local(205);
+        if (newer) panel_target_apply(205, true);
         ++now_ms; tick(); now_ms += 6000; tick();
         assert(target_attempts == (incoming ? 1 : 2) && last_target == (newer ? 205 : 200));
         return 0;
@@ -916,13 +916,13 @@ int main(int argc, char **argv) {
     if (!strcmp(scenario,"manual_tank_off_no_restart")) {
         assert(panel_control_set_function(true,false)); tick(); drain_function();
         expect(0,"SetHeatpump",0);
-        panel_target_local(200);
+        panel_target_apply(200, true);
         assert(panel_room_select("sensors/room/temperature"));
         assert(panel_heishamon_receive("sensors/room/temperature","19",2,now_ms));
         tick(); drain_function(); assert(sends==1); return 0;
     }
     if (!strcmp(scenario,"resume_after_disconnect") || !strcmp(scenario,"resume_after_handover")) {
-        feedback("Operating_Mode_State","0"); panel_target_local(200);
+        feedback("Operating_Mode_State","0"); panel_target_apply(200, true);
         assert(panel_room_select("sensors/room/temperature"));
         assert(panel_heishamon_receive("sensors/room/temperature","21",2,now_ms));
         tick(); assert(!sends);
@@ -965,12 +965,12 @@ int main(int argc, char **argv) {
         return 0;
     }
     if (!strcmp(scenario,"auto_cv_without_tank")) {
-        feedback("Operating_Mode_State","0"); panel_target_local(200);
+        feedback("Operating_Mode_State","0"); panel_target_apply(200, true);
         assert(panel_room_select("sensors/room/temperature"));
         room_reading("21"); tick(); room_reading("19"); tick(); assert(!sends); return 0;
     }
     if (!strcmp(scenario,"manual_cv_pause")) {
-        feedback("Operating_Mode_State","4"); panel_target_local(200);
+        feedback("Operating_Mode_State","4"); panel_target_apply(200, true);
         assert(panel_room_select("sensors/room/temperature"));
         assert(panel_heishamon_receive("sensors/room/temperature","19",2,now_ms)); tick();
         assert(panel_control_set_function(false,false)); tick(); expect(0,"SetOperationMode",3); drain_function();

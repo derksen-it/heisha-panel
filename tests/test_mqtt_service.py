@@ -570,7 +570,6 @@ class ServiceTests(unittest.TestCase):
             retained(root + key, value)
         retained(target, "21.7")
         self.assertIn("room_target=195", self.path.with_suffix(".conf.target").read_text())
-        first_path = self.path
         self.path = self.path.with_name("second.conf")
         mqtt_path = self.path.with_suffix(".conf.mqtt")
         mqtt_path.write_text(config)

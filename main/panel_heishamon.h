@@ -23,7 +23,7 @@ typedef enum {
     PANEL_HM_HEATING_MODE, PANEL_HM_ZONE_REQUEST,
     PANEL_HM_ZONE_SENSOR,
     PANEL_HM_HEATING_CONTROL, PANEL_HM_QUIET, PANEL_HM_POWERFUL, PANEL_HM_TANK_DELTA, PANEL_HM_FORCE_DHW,
-    PANEL_HM_STERILIZATION,
+    PANEL_HM_STERILIZATION, PANEL_HM_PUMP_SPEED,
     PANEL_HM_FIELD_COUNT,
 } panel_hm_field_t;
 
@@ -151,13 +151,18 @@ void panel_room_meter_publish(uint64_t now, bool (*publish)(const char *, const 
 bool panel_room_topic_valid(const char *topic);
 bool panel_room_select(const char *topic);
 void panel_room_snapshot(uint64_t now_ms, panel_room_snapshot_t *snapshot);
+typedef struct {
+    panel_hm_reading_t temperature, target;
+    bool curve_auto, local_meter;
+    panel_meter_t meter;
+} panel_room_history_t;
+void panel_room_history_snapshot(uint64_t now_ms, panel_room_history_t *out);
 
 /* Shared room target topics, independent of pump feedback. */
 bool panel_target_topic_valid(const char *topic);
 bool panel_target_select(const char *topic);
 bool panel_room_topic_visible(const panel_room_snapshot_t *view, size_t index, uint64_t now);
 void panel_target_snapshot(panel_room_snapshot_t *snapshot);
-void panel_target_local(int tenths);
 void panel_target_apply(int tenths, bool live_edit);
 void panel_target_restore_shared(int tenths);
 void panel_target_receive_local(int tenths, bool replay);

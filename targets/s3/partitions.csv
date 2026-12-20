@@ -1,9 +1,9 @@
-# ESP32-S3: 16 MiB flash, two maximal equal OTA slots, 1 MiB reserved SPIFFS.
+# ESP32-S3: 16 MiB flash, two 5 MiB OTA slots, 5.875 MiB for graph history (raw storage).
 # Preserve the existing NVS and PHY offsets. Application offsets align to 64 KiB.
 # Name,   Type, SubType, Offset,   Size, Flags
 nvs,      data, nvs,     0x9000,   0x6000,
 phy_init, data, phy,     0xf000,   0x1000,
 otadata,  data, ota,     0x10000,  0x2000,
-ota_0,    app,  ota_0,   0x20000,  0x770000,
-ota_1,    app,  ota_1,   0x790000, 0x770000,
-storage,  data, spiffs,  0xf00000, 1M,
+ota_0,    app,  ota_0,   0x20000,  5M,
+ota_1,    app,  ota_1,   0x520000, 5M,
+storage,  data, spiffs,  0xa20000, 0x5e0000,

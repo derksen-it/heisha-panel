@@ -10,14 +10,6 @@ config HEISHA_S3_MQTT_PSRAM
         on existing S3 builds. With Bluetooth active, internal RAM can run
         out before the second MQTT task starts.
 
-config HEISHA_S3_MEMORY_LOG
-    bool
-    default y
-    select FREERTOS_USE_TRACE_FACILITY
-    help
-        Enable task snapshots for the S3 serial memory report, including
-        builds with an existing sdkconfig.
-
 config HEISHA_S3_EXTERNAL_DATA
     bool
     default y

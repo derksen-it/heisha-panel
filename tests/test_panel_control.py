@@ -72,7 +72,7 @@ int main(void) {
         if (sscanf(line, "rules %d %d", &start, &stop) == 2) panel_room_set_powerful_enabled(start, stop);
         if (sscanf(line, "cutoff %d", &value) == 1) panel_room_set_powerful_stop(value);
         if (sscanf(line, "threshold %d", &value) == 1) panel_room_set_powerful_threshold(value);
-        if (sscanf(line, "target %d", &value) == 1) panel_target_local(value);
+        if (sscanf(line, "target %d", &value) == 1) panel_target_apply(value, true);
         if (sscanf(line, "restore %d", &value) == 1) panel_target_restore_local(value, true);
         if (!strncmp(line, "unknown_target", 14)) panel_target_restore_local(0, false);
         if (!strncmp(line, "clear_http", 10)) panel_heishamon_clear_http();

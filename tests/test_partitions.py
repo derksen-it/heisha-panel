@@ -27,16 +27,17 @@ class PartitionTest(unittest.TestCase):
                          [(p.name, p.offset, p.size) for p in decoded])
         return {p.name: p for p in table}
 
-    def test_s3_maximal_equal_slots_and_one_mib_data(self):
+    def test_s3_five_mib_slots_and_remaining_space_for_storage(self):
         table = self.load("s3", 0x8000, 16 * 1024 * 1024)
         self.assertEqual(set(table), {"nvs", "phy_init", "otadata", "ota_0", "ota_1", "storage"})
         self.assertEqual((table['nvs'].offset, table['nvs'].size), (0x9000, 0x6000))
         self.assertEqual((table['phy_init'].offset, table['phy_init'].size), (0xf000, 0x1000))
         self.assertEqual((table['otadata'].offset, table['otadata'].size), (0x10000, 0x2000))
-        self.assertEqual(table['storage'].size, 1024 * 1024)
+        self.assertEqual(table['storage'].size, 6016 * 1024)
         self.assertEqual(table['storage'].offset + table['storage'].size, 16 * 1024 * 1024)
         self.assertEqual(table['ota_0'].size, table['ota_1'].size)
-        self.assertEqual(table['ota_0'].size, 0x770000)
+        self.assertEqual(table['ota_0'].offset, 0x20000)
+        self.assertEqual(table['ota_0'].size, 5 * 1024 * 1024)
         self.assertEqual(table['ota_0'].offset + table['ota_0'].size, table['ota_1'].offset)
         self.assertEqual(table['ota_1'].offset + table['ota_1'].size, table['storage'].offset)
         for name in ('ota_0', 'ota_1'):
@@ -44,11 +45,18 @@ class PartitionTest(unittest.TestCase):
         available = 16 * 1024 * 1024 - table['storage'].size - table['ota_0'].offset
         self.assertEqual(table['ota_0'].size, available // 2)
 
-    def test_p4_still_has_two_eight_mib_slots(self):
+    def test_p4_eight_mib_slots_and_remaining_space_for_storage(self):
         table = self.load("p4", 0x10000, 32 * 1024 * 1024)
         self.assertEqual(table['ota_0'].size, 8 * 1024 * 1024)
         self.assertEqual(table['ota_1'].size, 8 * 1024 * 1024)
-        self.assertEqual(table['otadata'].size, 8192)
+        self.assertEqual((table['nvs'].offset, table['nvs'].size), (0x11000, 0x6000))
+        self.assertEqual((table['otadata'].offset, table['otadata'].size), (0x17000, 0x2000))
+        self.assertEqual((table['phy_init'].offset, table['phy_init'].size), (0x19000, 0x1000))
+        self.assertEqual(table['ota_0'].offset, 0x20000)
+        self.assertEqual(table['ota_0'].offset + table['ota_0'].size, table['ota_1'].offset)
+        self.assertEqual(table['ota_1'].offset + table['ota_1'].size, table['storage'].offset)
+        self.assertEqual(table['storage'].size, 16256 * 1024)
+        self.assertEqual(table['storage'].offset + table['storage'].size, 32 * 1024 * 1024)
 
 
 if __name__ == '__main__':

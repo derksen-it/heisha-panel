@@ -482,7 +482,7 @@ class SettingsTest(unittest.TestCase):
             (20,"ThreeWay_Valve_State",0),(26,"Defrosting_State",0),(27,"Z1_Heat_Request_Temp",-4),
             (33,"Room_Thermostat_Temp",20),(38,"Cool_Power_Production",0),(39,"Cool_Power_Consumption",0),
             (40,"DHW_Power_Production",0),(41,"DHW_Power_Consumption",0),(42,"Z1_Water_Target_Temp",32),
-            (44,"Error","No error"),(69,"Sterilization_State",0),(76,"Heating_Mode",0),(90,"Room_Heater_Operations_Hours",0),
+            (44,"Error","No error"),(65,"Pump_Speed",1950),(69,"Sterilization_State",0),(76,"Heating_Mode",0),(90,"Room_Heater_Operations_Hours",0),
             (91,"DHW_Heater_Operations_Hours",0),(111,"Z1_Sensor_Settings",value),(115,"Water_Pressure",1.66)]
         server.values = {topic: {"Topic":f"TOP{topic}","Name":name,"Value":value} for topic,name,value in data}
         server.extra_values = [

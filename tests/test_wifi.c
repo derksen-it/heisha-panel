@@ -9,8 +9,14 @@ typedef int esp_err_t, nvs_handle_t, esp_event_base_t, esp_netif_t, wifi_init_co
 typedef int EventBits_t, portMUX_TYPE;
 typedef void *EventGroupHandle_t;
 typedef void *esp_event_handler_instance_t;
-typedef struct { void (*sync_cb)(struct timeval *); } esp_sntp_config_t;
-typedef struct { struct { unsigned ip; } ip_info; } ip_event_got_ip_t;
+typedef struct { const char *server; void (*sync_cb)(struct timeval *); } esp_sntp_config_t;
+typedef struct { unsigned addr; } ip4_t;
+typedef struct { struct { unsigned type; struct { ip4_t ip4; } u_addr; } ip; } esp_netif_dns_info_t;
+enum { ESP_NETIF_DNS_MAIN, ESP_IPADDR_TYPE_V4 = 0 };
+static char logs[4096];
+static unsigned starts, failures;
+static esp_sntp_config_t clock_config;
+typedef struct { struct { ip4_t ip; } ip_info; esp_netif_t *esp_netif; } ip_event_got_ip_t;
 typedef struct { unsigned char ssid[33]; int rssi, authmode; } wifi_ap_record_t;
 typedef struct {
     struct {
@@ -34,12 +40,20 @@ enum { ESP_OK, ESP_FAIL, ESP_ERR_INVALID_STATE, ESP_ERR_NO_MEM, ESP_ERR_TIMEOUT,
 #define pdPASS 1
 #define pdMS_TO_TICKS(t) (t)
 #define IPSTR "192.0.2.%u"
-#define IP2STR(p) *(p)
-#define ESP_LOGE(tag, ...) ((void)(tag))
+#define IP2STR(p) ((p)->addr)
+#define ESP_LOGE(tag, fmt, ...) ((void)(tag), (void)snprintf(logs+strlen(logs),sizeof(logs)-strlen(logs),fmt "\n", ##__VA_ARGS__))
+#define esp_err_to_name(err) ((void)(err), "mock error")
 #define ESP_LOGW ESP_LOGE
 #define ESP_LOGI ESP_LOGE
-#define ESP_NETIF_SNTP_DEFAULT_CONFIG(s) {0}
-#define esp_netif_sntp_init(p) ((void)(p), ESP_OK)
+#define ESP_NETIF_SNTP_DEFAULT_CONFIG(s) {.server=(s)}
+#define esp_netif_sntp_init(p) (++starts, clock_config=*(p), starts <= failures ? ESP_FAIL : ESP_OK)
+static esp_err_t esp_netif_get_dns_info(esp_netif_t *netif, int which, esp_netif_dns_info_t *dns)
+{
+    assert(netif && which == ESP_NETIF_DNS_MAIN);
+    if (starts) return ESP_FAIL;
+    *dns = (esp_netif_dns_info_t){.ip.u_addr.ip4.addr=1};
+    return ESP_OK;
+}
 #define nvs_flash_init() ESP_OK
 #define nvs_open(name,mode,h) (*(h)=1, ESP_OK)
 #define nvs_close(h) ((void)(h))
@@ -113,7 +127,7 @@ static jmp_buf done;
 static void vTaskDelay(unsigned ticks)
 {
     static unsigned step;
-    static ip_event_got_ip_t ip = {{5}};
+    static ip_event_got_ip_t ip = {.ip_info.ip.addr=5, .esp_netif=&netif_stub};
     panel_wifi_view_t screen;
     panel_wifi_snapshot(&screen);
     ms += ticks;
@@ -130,11 +144,50 @@ static void vTaskDelay(unsigned ticks)
         assert(panel_wifi_connect("Example", "test-only"));
         break;
     case 2:
+        assert(!starts && !panel_time_synchronized());
         assert(screen.testing && attempts == 1 && writes == 0);
         assert(!strcmp((char *)config_stub.sta.ssid, "Example"));
         wifi_event(NULL, IP_EVENT, IP_EVENT_STA_GOT_IP, &ip);
         break;
     case 3:
+#if CONFIG_IDF_TARGET_ESP32P4
+        {
+            static bool interrupted;
+            unsigned elapsed = ms - sntp_start_ms;
+            if (!interrupted && elapsed >= 2800) {
+                assert(!starts && writes == 1 && panel_wifi_state() == PANEL_WIFI_CONNECTED);
+                wifi_event(NULL, WIFI_EVENT, WIFI_EVENT_STA_DISCONNECTED, NULL);
+                interrupted = true;
+                return;
+            }
+            if (panel_wifi_state() == PANEL_WIFI_CONNECTING) {
+                assert(!starts && elapsed >= 3000);
+                wifi_event(NULL, IP_EVENT, IP_EVENT_STA_GOT_IP, &ip);
+                return;
+            }
+            // The worker runs before vTaskDelay advances the simulated clock.
+            if (elapsed <= 3000) {
+                assert(!starts);
+                return;
+            }
+            assert(elapsed >= 3200 && interrupted);
+            assert(strstr(logs, "Waiting 3000 ms before starting SNTP"));
+        }
+#else
+        assert(strstr(logs, "IP address: 192.0.2.5\nPrimary DNS server: 192.0.2.1\nStarting SNTP client"));
+#endif
+        if (failures && starts == 1) {
+            assert(!panel_time_synchronized() && ms - sntp_start_ms <= SNTP_DELAY_MS + 5000);
+            return;
+        }
+        if (failures) assert(ms - sntp_start_ms == SNTP_DELAY_MS + 5200);
+        assert(starts == failures + 1 && !strcmp(clock_config.server, "pool.ntp.org"));
+        assert(!panel_time_synchronized());
+        ms = sntp_start_ms + 12345;
+        clock_config.sync_cb(NULL);
+        assert(panel_time_synchronized() && strstr(logs, "First NTP sync after 12345 ms"));
+        clock_config.sync_cb(NULL);
+        assert(strstr(logs, "NTP clock refreshed"));
         assert(!screen.testing && writes == 1 && !strcmp(screen.ip, "192.0.2.5"));
         assert(panel_wifi_connect("Other", "mistyped"));
         break;
@@ -156,10 +209,13 @@ static void vTaskDelay(unsigned ticks)
         attempts = 0;
         break;
     case 6:
+        logs[0] = 0;
         assert(attempts == 1 && writes == 1);
         wifi_event(NULL, IP_EVENT, IP_EVENT_STA_GOT_IP, &ip);
         break;
     case 7:
+        assert(starts == failures + 1 && strstr(logs, "No primary IPv4 DNS server"));
+        assert(strstr(logs, "SNTP already running, clock synchronized"));
         assert(panel_wifi_state() == PANEL_WIFI_CONNECTED);
         wifi_event(NULL, WIFI_EVENT, WIFI_EVENT_STA_DISCONNECTED, NULL);
         attempts = 0;
@@ -171,8 +227,10 @@ static void vTaskDelay(unsigned ticks)
     ++step;
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
+    (void)argv;
+    failures = argc > 1;
     assert(!panel_wifi_connect("", "test-only"));
     assert(!panel_wifi_connect("Example", "short"));
     assert(!panel_wifi_connect("Example", "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"));

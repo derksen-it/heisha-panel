@@ -1,4 +1,5 @@
 #pragma once
 
-// Called by the S3 supervisor after startup and once per minute.
+// Start once after boot confirmation. Keep the same minimum across reports.
+void panel_memory_start(void);
 void panel_memory_log(void);

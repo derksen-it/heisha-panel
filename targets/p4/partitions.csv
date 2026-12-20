@@ -1,8 +1,8 @@
 # Name,   Type, SubType, Offset,  Size, Flags
-# Adapted from the Waveshare demo: two OTA slots and separate boot selection data.
+# ESP32-P4: 32 MiB flash, two 8 MiB OTA slots, 15.875 MiB for graph history (raw storage).
 nvs,      data, nvs,     0x11000,  0x6000,
 otadata,  data, ota,     0x17000,  0x2000,
 phy_init, data, phy,     0x19000,  0x1000,
 ota_0,    app,  ota_0,   0x20000,  8M,
 ota_1,    app,  ota_1,   0x820000, 8M,
-storage,  data, spiffs,  0x1020000,7M,
+storage,  data, spiffs,  0x1020000, 0xfe0000,

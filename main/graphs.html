@@ -1,0 +1,535 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Graphs · Heisha Panel</title>
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:dark;--bg:#081419;--card:#102429;--border:#264048;--dim:#a4bac2;--ink:#eff7f8;--accent:#7bd2dd}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px system-ui;font-variant-numeric:tabular-nums}
+nav,header,main,#live{max-width:1520px;margin:auto;padding:0 clamp(12px,3vw,48px)}
+nav,header,.tools,.heading,.legend{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+nav{height:64px;border-bottom:1px solid var(--border);gap:18px}
+nav strong{margin-right:auto;letter-spacing:-.4px;font-size:18px}
+a{color:var(--dim);text-decoration:none}a:hover,nav [aria-current]{color:var(--accent)}
+header{justify-content:space-between;margin:22px auto 16px}
+h1,h2{margin:0;font-size:18px;font-weight:600;letter-spacing:-.3px}
+h1{font-size:23px}
+#note,.dates{color:var(--dim);font-size:13px}
+#note{margin:5px 0}.dates{width:100%;margin-top:5px}
+button,select{background:#19333b;color:var(--ink);font:inherit;border:1px solid var(--border);border-radius:9px;padding:0 12px;min-height:40px;cursor:pointer}
+button:hover:enabled,select:hover{background:#284851}button:disabled{opacity:.35;cursor:default}
+.arrow,.expand{font-size:22px;min-width:40px;padding:0 6px}
+#latest{color:var(--accent)}.expand{background:none;border:0;color:var(--dim);margin-left:auto}
+main{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;padding-bottom:30px}
+article{display:flex;flex-direction:column;min-width:0;background:var(--card);border-radius:16px;padding:10px 16px 14px;border:1px solid var(--border)}
+.averages{display:flex;gap:6px 16px;flex-wrap:wrap;font-size:13px;color:var(--dim);margin:4px 0}
+.averages strong{color:var(--ink);font-size:16px;margin-left:5px}
+.legend{gap:4px 14px;min-height:30px;margin-bottom:8px}
+.legend button{padding:0;background:none;border:0;min-height:30px;font-size:13px;color:var(--dim)}
+.legend button:before{content:'';display:inline-block;background:var(--line);width:10px;height:10px;border-radius:50%;margin-right:6px}
+.legend [aria-pressed=false]{opacity:.5;text-decoration:line-through}
+.plot{position:relative;height:245px;margin-top:auto}
+canvas{display:block;width:100%;height:100%;touch-action:pan-y;cursor:crosshair}
+.guide{pointer-events:none;position:absolute;top:12px;bottom:26px;border-left:1px dashed #aac0c6}
+.tip{pointer-events:none;position:absolute;top:6px;background:#071317f5;border:1px solid #405961;border-radius:10px;padding:10px;font-size:12px;white-space:pre;line-height:1.6}
+body.focus main{display:block}body.focus article:not(.active){display:none}
+body.focus .plot{height:max(280px,calc(100dvh - 320px))}
+body.wide main{grid-template-columns:1fr}body.wide .plot{height:55vh}
+@media(max-width:900px){main{grid-template-columns:1fr}.tools{width:100%}select{flex:1;min-width:0}article{padding:8px}nav{gap:12px}nav strong{font-size:16px}.plot{height:220px}}
+@media(max-width:470px){.tools{gap:5px}button,select{padding:0 7px;font-size:14px}nav{font-size:13px}h2{font-size:16px}}
+#live{margin-top:18px}
+.liveHead{display:flex;align-items:center;gap:8px 18px;flex-wrap:wrap;margin-bottom:12px}
+#liveStatus{display:flex;align-items:center;gap:7px;color:var(--dim);font-size:13px;margin-left:auto}
+#liveStatus:before{content:'';width:8px;height:8px;border-radius:50%;background:var(--dim)}
+#liveStatus.online:before{background:#88dfa9}
+#metrics{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:10px}
+.metric{background:var(--card);border:1px solid var(--border);border-radius:14px;padding:13px 15px}
+.metric small,#outside{color:var(--dim);font-size:13px}
+.metric strong{display:block;color:var(--tone);font-size:clamp(22px,2.1vw,30px);font-weight:600;line-height:1.55}
+.metric span{font-size:14px;font-weight:400}
+body.focus #live{display:none}
+@media(max-width:1050px){#metrics{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media(max-width:580px){#metrics{grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}.metric{padding:9px 12px}.liveHead{gap:6px 12px}#liveStatus{font-size:12px}}
+</style>
+<nav><strong>Heisha Panel</strong><a href="/" aria-current="page">Graphs</a><a href="/update">Update</a></nav>
+<section id="live" aria-label="Current readings">
+<div class="liveHead"><h2>Now</h2><span id="outside"></span><span id="liveStatus">Connecting…</span></div>
+<div id="metrics"></div>
+</section>
+<header>
+<div><h1>Heat pump history</h1><div id="note" role="status">Loading measurements…</div></div>
+<div class="tools">
+<button id="back" class="arrow" aria-label="Previous period">‹</button>
+<select id="period" aria-label="Period">
+<optgroup label="Rolling">
+<option value="1h">Last hour</option><option value="3h">Last 3 hours</option>
+<option value="6h">Last 6 hours</option><option value="12h">Last 12 hours</option>
+<option value="24h" selected>Last 24 hours</option><option value="2d">Last 2 days</option>
+<option value="7d">Last 7 days</option><option value="14d">Last 14 days</option><option value="30d">Last 30 days</option>
+</optgroup><optgroup label="Calendar">
+<option value="today">Today</option><option value="yesterday">Yesterday</option>
+<option value="this-week">This week</option><option value="last-week">Last week</option>
+<option value="this-month">This month</option><option value="last-month">Last month</option>
+</optgroup></select>
+<button id="forward" class="arrow" aria-label="Next period" disabled>›</button>
+<button id="latest">Latest</button><button id="reset" hidden>Reset zoom</button>
+<button id="all" title="Expand all graphs" aria-label="Expand all graphs" class="arrow">⛶</button>
+</div>
+<div class="dates" id="dates"></div>
+</header>
+<main></main>
+<script>
+'use strict';
+const byId=id=>document.getElementById(id);
+const period=byId('period'), note=byId('note'), grid=document.querySelector('main');
+// Remember the range, not a fixed timestamp, so rolling periods stay current.
+const periodKey='heisha.graphs.period';
+try{
+  const saved=localStorage.getItem(periodKey);
+  if(Array.from(period.options).some(option=>option.value===saved)) period.value=saved;
+}catch{ /* Storage may be disabled in this browser. */ }
+function rememberPeriod(){
+  try{localStorage.setItem(periodKey,period.value)}catch{ /* Keep the selection in this tab. */ }
+}
+const minute=60000, now=()=>Math.floor(Date.now()/minute);
+const stamp=(t,options)=>new Date(t*minute).toLocaleString('en-GB',options);
+const dateTime=t=>stamp(t,{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'});
+const colors=['#ffa968','#77d2e3','#e5d077','#88dfa9'];
+const metrics=[
+  ['Room',17,'°C',1,0,'Target',18,'°C',1],
+  ['Hot water',2,'°C',1,1,'Target',3,'°C',0],
+  ['Flow',0,'°C',1,0,'Return',1,'°C',1],
+  ['Compressor',9,'Hz',0,1,'Water',7,'L/min',1],
+  ['Electrical',10,'W',0,2,'Thermal',11,'W',0],
+  ['COP',16,'',2,3,'ΔT',25,'K',2]
+].map(([label,index,unit,digits,color,detail,second,suffix,places])=>{
+  const tile=document.createElement('div');
+  tile.className='metric';
+  tile.style.setProperty('--tone',colors[color]);
+  tile.innerHTML='<small></small><strong><b></b><span></span></strong><small></small>';
+  tile.firstChild.textContent=label;
+  tile.querySelector('span').textContent=unit?' '+unit:'';
+  byId('metrics').append(tile);
+  return values=>{
+    tile.querySelector('b').textContent=values[index]?.toFixed(digits)??'—';
+    tile.lastChild.textContent=detail+' '+(values[second]==null?'—':values[second].toFixed(places)+' '+suffix);
+  };
+});
+function showLive(values,message){
+  metrics.forEach(update=>update(values||[]));
+  byId('outside').textContent='Outdoor '+(values?.[4]==null?'—':values[4].toFixed(1)+' °C');
+  byId('liveStatus').classList.toggle('online',!!values);
+  byId('liveStatus').textContent=message;
+}
+let livePending=false;
+async function loadLive(){
+  if(livePending||document.hidden||document.body.classList.contains('focus'))return;
+  livePending=true;
+  const controller=new AbortController();
+  const timeout=setTimeout(()=>controller.abort(),9000);
+  try{
+    const response=await fetch('/api/live',{signal:controller.signal,cache:'no-store'});
+    if(!response.ok)throw Error();
+    const data=await response.arrayBuffer();
+    if(!data.byteLength){showLive(null,'Waiting for HeishaMon');return}
+    const snapshot=new Map();
+    decode(data,snapshot);
+    if(data.byteLength!==40||!snapshot.has(0))throw Error();
+    showLive(snapshot.get(0),'Updated '+new Date().toLocaleTimeString('en-GB'));
+  }catch{showLive(null,'Panel unavailable')}
+  finally{clearTimeout(timeout);livePending=false}
+}
+const graphs=[
+ ['COP',[16,'Instant',''],[26,'Rolling 60 min','']],
+ ['Room temperature',[17,'Room','°C'],[18,'Target','°C',true]],
+ ['Water temperature',[0,'Flow','°C'],[1,'Return','°C'],[6,'Zone 1 target','°C',true]],
+ ['Hot water',[2,'Tank','°C'],[3,'Panel target','°C',true]],
+ ['Outdoor temperature',[4,'Outdoor','°C']],
+ ['Zone 1 setting',[27,'Curve shift','K',true],[28,'Request','°C',true]],
+ ['Pump',[7,'Water flow','L/min'],[8,'Speed','rpm']],
+ ['Power and compressor',[10,'Electrical','W'],[11,'Thermal','W'],[9,'Compressor','Hz']],
+ ['Water pressure',[12,'Pressure','bar']],
+ ['Operation',[13,'Defrost','On/off',true],[14,'Tank valve','On/off',true]],
+ ['Water temperature difference',[25,'Flow − return','K']],
+ ['Heating control',[22,'Curve Auto','On/off',true],[23,'CV warm-up','On/off',true]],
+ ['Room humidity',[19,'Humidity','%']],
+ ['Room sensor',[20,'Battery','%'],[21,'Signal','dBm']]
+];
+let shift=0, anchor=null, zoom=null, start=0,end=0, rows=new Map(), request=null, revision=0;
+function bounds(key,offset,current){
+  if (/^\d/.test(key)){
+    const size=parseInt(key)*(key.endsWith('h')?60:1440);
+    const stop=(anchor??current+1)+offset*size;
+    return [stop-size,stop];
+  }
+  const d=new Date(current*minute);
+  d.setHours(0,0,0,0);
+  const month=key.endsWith('month'), week=key.endsWith('week');
+  if (week) d.setDate(d.getDate()-(d.getDay()+6)%7);
+  const move=n=>month?d.setMonth(d.getMonth()+n,1):d.setDate(d.getDate()+n*(week?7:1));
+  move(offset-Number(key.startsWith('last')||key==='yesterday'));
+  const first=d.getTime()/minute;
+  move(1);
+  return [first,d.getTime()/minute];
+}
+function navigate(n){
+  if(zoom){
+    const size=zoom[1]-zoom[0];
+    const stop=Math.min(now()+1,zoom[1]+size*n);
+    zoom=[stop-size,stop];
+    load();return;
+  }
+  if (/^\d/.test(period.value)){
+    if (n<0 && !shift) anchor=now()+1;
+    shift=Math.min(0,shift+n);
+    if (!shift) anchor=null;
+  } else {
+    const pair=period.value.includes('month')?['this-month','last-month']:
+      period.value.includes('week')?['this-week','last-week']:['today','yesterday'];
+    const delta=shift+n-pair.indexOf(period.value);
+    period.value=pair[delta<0?1:0];
+    rememberPeriod();
+    shift=Math.min(0,delta+1);
+  }
+  zoom=null; load();
+}
+function latest(){
+  shift=0; anchor=null; zoom=null;
+  period.value=period.value.replace('last-','this-').replace('yesterday','today');
+  rememberPeriod();
+  load();
+}
+byId('back').onclick=()=>navigate(-1);
+byId('forward').onclick=()=>navigate(1);
+byId('latest').onclick=latest;
+period.onchange=()=>{rememberPeriod();shift=0;anchor=null;zoom=null;load()};
+byId('reset').onclick=()=>{zoom=null;load()};
+function decode(data,destination=rows){
+  const view=new DataView(data);
+  if (data.byteLength%40) throw Error('Incomplete history');
+  for(let p=0;p<data.byteLength;p+=40){
+    const t=view.getUint32(p,true), values=[];
+    for(let i=0;i<16;i++){
+      const n=view.getUint16(p+4+i*2,true);
+      if(i===3) values.push(n>=40 && n<=75?n:null);
+      else values.push(n===65535?null:i<7?(n-10000)/100:i===7||i===12?n/100:n);
+    }
+    // Older rows contain only the heating mode. Keep missing COP as a gap.
+    const packed=values[15];
+    if(packed!==null && (packed & 0x8000)){
+      const mode=(packed>>12)&3;
+      values[15]=mode<2?mode:null;
+      values.push((packed&0xfff)/100);
+    }else values.push(null);
+    // Extended rows reuse unused bits in the original 40-byte record.
+    const word=i=>view.getUint16(p+4+i*2,true);
+    const tank=word(3);
+    if(tank!==65535 && (tank&0x8000)){
+      const compressor=word(9),pressure=word(12),room=word(13),meter=word(14);
+      const target=(tank>>6)&511,humidity=meter&127,battery=(meter>>7)&127;
+      values[3]=40+(tank&63);
+      values[9]=(compressor&255)===255?null:compressor&255;
+      values[12]=(pressure&1023)===1023?null:(pressure&1023)/100;
+      values[13]=(room>>14)<2?room>>14:null;
+      values[14]=(meter>>14)<2?meter>>14:null;
+      values.push((room&16383)===16383?null:((room&16383)-5000)/100,
+        target===511?null:target/10,humidity<=100?humidity:null,battery<=100?battery:null,
+        humidity<=100?(compressor>>8)-128:null,(pressure>>10)&1,(pressure>>11)&1,
+        (pressure>>12)===15?null:pressure>>12);
+    }else values.push(null,null,null,null,null,null,null,null);
+    values[25]=values[0]==null||values[1]==null?null:+(values[0]-values[1]).toFixed(2);
+    // TOP27 changes units with the heating mode. Never join a shift to a setpoint.
+    const isShift=values[15]===0 && values[5]!=null && Math.abs(values[5])<=5;
+    values[27]=isShift?values[5]:null;
+    values[28]=values[15]===1||values[5]>5?values[5]:null;
+    destination.set(t,values);
+  }
+}
+// Equal one-minute samples let us divide summed watts directly. Use
+// validated COP minutes only and never treat a missing minute as zero.
+function copAverages(a,b){
+  const totals=new Map(),rolling=[0,0],first=Math.max(start,a-59);
+  function add(pair,row,sign=1){
+    pair[0]+=sign*row[10];
+    pair[1]+=sign*row[11];
+  }
+  function valid(row){return row?.[16]!=null && row[10]>0 && row[11]>0}
+  for(let t=first;t<b;t++){
+    const row=rows.get(t),expired=rows.get(t-60);
+    if(t-60>=first && valid(expired))add(rolling,expired,-1);
+    if(!row)continue;
+    if(!valid(row)){row[26]=null;continue}
+    add(rolling,row);
+    if(t<a)continue;
+    row[26]=rolling[1]/rolling[0];
+    const group=row[14]===1?'Tank':row[14]!==0||row[24]==null?null:
+      [1,5,7,8].includes(row[24])?'Cooling':'Heating';
+    for(const key of ['Average',group]){
+      if(!key)continue;
+      if(!totals.has(key))totals.set(key,[0,0]);
+      add(totals.get(key),row);
+    }
+  }
+  const summary=grid.querySelector('.averages');
+  summary.replaceChildren();
+  for(const key of ['Average','Heating','Tank','Cooling']){
+    const pair=totals.get(key);
+    if(!pair && key!=='Average')continue;
+    const label=document.createElement('span'),value=document.createElement('strong');
+    value.textContent=pair?(pair[1]/pair[0]).toFixed(2):'—';
+    label.append(key,value);
+    summary.append(label);
+  }
+}
+let through=0, oldest=null;
+async function load(refresh=false){
+  if(refresh && (request||document.hidden)) return;
+  const current=now(), [a,b]=zoom||bounds(period.value,shift,current);
+  const stop=Math.min(current+1,b);
+  if(a>=stop){render();note.textContent='No measurements in this period';return}
+  // Keep the loaded minutes before a zoom window for the rolling COP.
+  if(refresh && a>=start && b<=through) return;
+  if(!refresh)hover(null);
+  if(!refresh || a<start || a>=end || b<end || through>stop){rows.clear();through=0}
+  start=a;end=b;
+  for(const t of rows.keys()) if(t<a || t>=b) rows.delete(t);
+
+  if(!refresh) {note.textContent='Loading measurements…';render()}
+  request?.abort();
+  const id=++revision, controller=request=new AbortController();
+  const timeout=setTimeout(()=>controller.abort(),45000);
+  try{
+    const from=Math.max(a,through);
+    const response=await fetch('/api/history?start='+from+'&end='+stop,{signal:controller.signal,cache:'no-store'});
+    if(!response.ok) throw Error(response.status===503?'Waiting for panel clock or storage':'History unavailable');
+    const data=await response.arrayBuffer();
+    if(id!==revision)return;
+    const first=response.headers.get('X-History-Start');
+    if(first!==null)oldest=Number(first);
+    // The panel may still be writing the current minute. Revisit it once.
+    decode(data);through=Math.min(stop,current);
+    note.textContent=rows.size?'HeishaMon · 1 min · Drag to zoom, double-click to reset':'No measurements in this period';
+    render();
+  }catch(error){
+    if(id===revision) note.textContent=(error.name==='AbortError'?'Request timed out':error.message)+' · Retrying automatically';
+  }finally{clearTimeout(timeout);if(id===revision) request=null}
+}
+function toggleFocus(card){
+  const active=card.classList.contains('active');
+  for(const c of grid.children){
+    const on=c===card&&!active;
+    c.classList.toggle('active',on);
+    c.querySelector('.expand').textContent=on?'×':'⛶';
+    c.querySelector('.expand').ariaLabel=on?'Close graph':'Expand '+c.querySelector('h2').textContent;
+  }
+  document.body.classList.toggle('focus',!active);
+  if(!active) window.scrollTo(0,0);else {loadLive();card.scrollIntoView({block:'nearest'})}
+}
+byId('all').onclick=()=>{
+  const active=grid.querySelector('.active');
+  if(active){toggleFocus(active);return}
+  const wide=document.body.classList.toggle('wide');
+  byId('all').textContent=wide?'×':'⛶';
+  byId('all').ariaLabel=byId('all').title=wide?'Close expanded graphs':'Expand all graphs';
+};
+document.addEventListener('keydown',e=>{
+  if(e.key==='Escape'){
+    const active=grid.querySelector('.active');
+    if(zoom)byId('reset').click();else if(active)toggleFocus(active);else if(document.body.classList.contains('wide'))byId('all').click();
+  }
+  if(e.target.tagName!=='SELECT'&& !e.altKey){
+    if(e.key==='ArrowLeft'&&!byId('back').disabled)navigate(-1);
+    if(e.key==='ArrowRight'&&!byId('forward').disabled)navigate(1);
+  }
+});
+let hoverMinute=null;
+function hover(t){
+  if(t===hoverMinute)return;
+  hoverMinute=t;
+  const label=t===null?'':dateTime(t);
+  for(const plot of plots)plot.show(t,label);
+  for(const plot of plots)plot.position();
+}
+function create([title,...series]){
+  const card=document.createElement('article');
+  card.innerHTML='<div class="heading"><h2></h2><button class="expand">⛶</button></div><div class="legend"></div><div class="plot"><canvas></canvas><div class="guide" hidden></div><div class="tip" hidden></div></div>';
+  grid.append(card);
+  card.querySelector('h2').textContent=title;
+  if(title==='COP'){
+    const summary=document.createElement('div');
+    summary.className='averages';
+    summary.title='Power-weighted COP for valid minutes in the visible period';
+    card.querySelector('.heading').after(summary);
+  }
+  const expand=card.querySelector('.expand');
+  expand.ariaLabel='Expand '+title; expand.onclick=()=>toggleFocus(card);
+  const canvas=card.querySelector('canvas'), tip=card.querySelector('.tip');
+  let hoveredButton=null;
+  const lines=series.map(([i,name,unit,step],j)=>{
+    const button=document.createElement('button');
+    card.querySelector('.legend').append(button);
+    button.style.setProperty('--line',colors[j]);button.ariaPressed='true';
+    button.onpointerenter=e=>{
+      if(e.pointerType==='touch'||series.length===1)return;
+      hoveredButton=button;
+      draw();
+    };
+    button.onpointerleave=button.onpointercancel=()=>{
+      if(hoveredButton!==button)return;
+      hoveredButton=null;
+      draw();
+    };
+    button.onclick=()=>{button.ariaPressed=String(button.ariaPressed!=='true');draw()};
+    return {i,name,unit,step,button,color:colors[j]};
+  });
+  const selection=document.createElement('div');
+  selection.style.cssText='position:absolute;top:10px;bottom:26px;background:#77d2e32b;pointer-events:none';
+  canvas.parentNode.insertBefore(selection,tip);
+  const guide=card.querySelector('.guide');
+  let at,x,drag=null,width=0;
+  function show(t,label){
+    guide.hidden=tip.hidden=t===null||!width;
+    if(guide.hidden)return;
+    const visible=lines.filter(l=>!l.button.hidden && l.button.ariaPressed==='true');
+    tip.hidden=!visible.length;
+    guide.style.left=x(t)+'px';
+    tip.textContent=[label,...visible.map(l=>{
+      const v=rows.get(t)?.[l.i];
+      return l.name+'   '+(v==null?'—':l.unit==='On/off'?(v?'On':'Off'):l.unit?v+' '+l.unit:v.toFixed(2));
+    })].join('\n');
+  }
+  function position(){
+    if(tip.hidden)return;
+    const px=x(hoverMinute),size=tip.offsetWidth;
+    tip.style.left=Math.max(0,px+12+size<=width?px+12:px-12-size)+'px';
+  }
+  function draw(){
+    const w=canvas.clientWidth,h=canvas.clientHeight;
+    width=w;
+    if(!w||!h||!end){guide.hidden=tip.hidden=true;return}
+    const dpr=window.devicePixelRatio||1;
+    canvas.width=w*dpr;canvas.height=h*dpr;
+    const ctx=canvas.getContext('2d');ctx.scale(dpr,dpr);ctx.font='11px system-ui';
+    const [a,b]=zoom||[start,end];
+    if(lines[0].i===27){
+      for(const line of lines){
+        line.button.hidden=true;
+        for(let t=a;t<b;t++){
+          if(rows.get(t)?.[line.i]!=null){line.button.hidden=false;break}
+        }
+      }
+    }
+    lines.forEach(l=>l.button.textContent=l.unit?l.name+' · '+l.unit:l.name);
+    const visible=lines.filter(l=>!l.button.hidden && l.button.ariaPressed==='true');
+    const units=[...new Set(visible.map(l=>l.unit))];
+    const left=45,right=w-(units.length>1?45:9),bottom=h-26,top=12;
+    x=t=>left+(right-left)*(t-a)/(b-a);
+    at=px=>Math.min(b-1,Math.max(a,Math.floor(a+(px-left)*(b-a)/(right-left))));
+    if(hoverMinute!==null){show(hoverMinute,dateTime(hoverMinute));position()}
+    const scales=units.map(unit=>{
+      let lo=Infinity,hi=-Infinity;
+      for(const l of visible.filter(l=>l.unit===unit)){
+        for(let t=a;t<b;t++){
+          const v=rows.get(t)?.[l.i];if(v==null)continue;
+          lo=Math.min(lo,v);hi=Math.max(hi,v);
+        }
+      }
+      const valid=hi>=lo;
+      if(unit==='On/off'){lo=0;hi=1}
+      else if(unit==='K' && lines[0].i===27){lo=-5;hi=5}
+      else if(valid){
+        const pad=lo===hi?1:(hi-lo)*.1;
+        lo-=pad;hi+=pad;
+        if(['W','rpm','Hz','L/min','bar',''].includes(unit))lo=Math.max(0,lo);
+      }
+      return {unit,lo,hi,valid,y:v=>bottom-(v-lo)/(hi-lo)*(bottom-top)};
+    });
+    ctx.textBaseline='middle';
+    for(let k=0;k<=4;k++){
+      const y=bottom-k/4*(bottom-top);
+      ctx.fillStyle='#284047';ctx.fillRect(left,y,right-left,1);
+      scales.forEach(({unit,lo,hi,valid},j)=>{
+        if(!valid || (unit==='On/off'&&k%4))return;
+        ctx.fillStyle=units.length>1?visible.find(l=>l.unit===unit).color:'#aac0c6';
+        ctx.textAlign=j?'left':'right';
+        const value=lo+(hi-lo)*k/4;
+        ctx.fillText(unit==='On/off'?(k?'On':'Off'):String(+value.toFixed(hi-lo<2?2:hi-lo<40?1:0)),j?right+6:left-6,y);
+      });
+    }
+    const ticks=Math.min(b-a,Math.max(2,Math.floor((right-left)/90)));
+    ctx.fillStyle='#aac0c6';
+    for(let k=0;k<=ticks;k++){
+      const t=a+Math.round((b-a)*k/ticks);
+      ctx.textAlign=k===0?'left':k===ticks?'right':'center';
+      ctx.fillText(stamp(t,b-a>2880?{day:'numeric',month:'short'}:{hour:'2-digit',minute:'2-digit'}),x(t),h-9);
+    }
+    if(!scales.some(s=>s.valid)){
+      ctx.textAlign='center';ctx.fillText(lines.some(l=>!l.button.hidden)&&!visible.length?'Select a series':lines[0].i===16?'No valid COP in this period':'No data',w/2,h/2);return;
+    }
+    const highlighted=visible.find(l=>l.button===hoveredButton);
+    // Draw the highlighted line last so it stays visible at crossings.
+    const ordered=highlighted?[...visible.filter(l=>l!==highlighted),highlighted]:visible;
+    for(const l of ordered){
+      ctx.globalAlpha=highlighted && l!==highlighted ? 0.12 : 1;
+      const scale=scales.find(s=>s.unit===l.unit);
+      ctx.beginPath();ctx.strokeStyle=l.color;ctx.lineWidth=1.8;ctx.lineJoin='round';
+      let previous=null;
+      for(let t=a;t<b;t++){
+        const v=rows.get(t)?.[l.i];
+        if(v==null){previous=null;continue}
+        const y=scale.y(v);
+        if(previous==null)ctx.moveTo(x(t),y);
+        else ctx.lineTo(x(t),y);
+        if(t===b-1||rows.get(t+1)?.[l.i]==null)ctx.lineTo(Math.min(right,Math.max(x(t)+1.8,x(t+1))),y);
+        else if(l.step)ctx.lineTo(x(t+1),y);
+        previous=v;
+      }
+      ctx.stroke();
+    }
+  }
+  canvas.onpointerdown=e=>{drag=e.offsetX;canvas.setPointerCapture(e.pointerId)};
+  canvas.onpointermove=e=>{
+    if(!at)return;
+    const t=at(e.offsetX);
+    if(drag!==null){
+      selection.hidden=false;
+      selection.style.left=Math.min(drag,e.offsetX)+'px';
+      selection.style.width=Math.abs(drag-e.offsetX)+'px';
+    }
+    hover(t);
+  };
+  canvas.onpointerleave=e=>{if(e.pointerType!=='touch')hover(null)};
+  canvas.onpointercancel=()=>{drag=null;hover(null);selection.hidden=true};
+  canvas.onpointerup=e=>{
+    if(e.pointerType==='touch'&&drag!==null&&at&&Math.abs(drag-e.offsetX)<=8)hover(at(e.offsetX));
+    if(drag!==null&&at&&Math.abs(drag-e.offsetX)>8){
+      const a=at(Math.min(drag,e.offsetX)),b=at(Math.max(drag,e.offsetX))+1;
+      if(b-a>=2 && a<=now()){hover(null);zoom=[a,Math.min(b,now()+1)];render()}
+    }
+    drag=null;selection.hidden=true;
+  };
+  canvas.ondblclick=()=>byId('reset').click();
+  new ResizeObserver(draw).observe(canvas);
+  return {draw,show,position};
+}
+const plots=graphs.map(create);
+document.addEventListener('pointerdown',e=>{if(e.target.tagName!=='CANVAS')hover(null)});
+function render(){
+  const [a,b]=zoom||[start,end];
+  byId('forward').disabled=b>now();
+  byId('back').disabled=oldest!==null && (!oldest || a<=oldest);
+  byId('dates').textContent=(zoom?'Zoom · ':shift?'Earlier period · ':'')+dateTime(a)+' – '+dateTime(b);
+  byId('reset').hidden=!zoom;
+  if(hoverMinute!==null&&(hoverMinute<a||hoverMinute>=b))hover(null);
+  copAverages(a,b);
+  plots.forEach(plot=>plot.draw());
+}
+showLive(null,'Connecting…');
+loadLive();
+load();
+setInterval(loadLive,10000);
+setInterval(()=>load(true),60000);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden){loadLive();load(true)}});
+</script>
+</html>
