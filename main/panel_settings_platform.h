@@ -2,6 +2,9 @@
 #include <stdbool.h>
 #include <stddef.h>
 
+/* ESP32 startup only. Returns the verified removal count, or -1 on failure. */
+int panel_settings_cleanup_nvs(void);
+
 bool panel_settings_storage_load(char *host, size_t capacity);
 bool panel_settings_storage_save(const char *host);
 bool panel_settings_network_ready(void);

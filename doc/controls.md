@@ -146,11 +146,11 @@ and leaves manual control available.
 | Setting | When it acts | Default |
 | --- | --- | --- |
 | **Powerful (90 min)** | When you change the target and the new target exceeds the room reading by more than the chosen difference | 1 °C |
-| **Powerful off** | When the room reaches the target minus the chosen difference | 0.5 °C |
+| **Powerful off** | When the room reaches the target minus the chosen difference | 0.2 °C |
 
 For example, at 19 °C, setting a target of 20 °C leaves Powerful off.
 Setting 20.5 °C starts a 90-minute run. With that target, Powerful stops
-when the room reaches 20 °C. A fall in room temperature alone cannot start it.
+when the room reaches 20.3 °C. A fall in room temperature alone cannot start it.
 
 Adjust the start difference in 0.5 °C steps and the stop difference in
 0.1 °C steps. Both range from 0 to 30 °C. Set the stop difference to 0 °C

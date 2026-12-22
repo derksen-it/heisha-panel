@@ -101,7 +101,7 @@ Change [step intervals from the desktop app](desktop.md#automatic-step-intervals
 | `powerful_stop_on` | Automatic Powerful stop, 1 for On or 0 for Off |
 | `curve_auto` | Automatic curve shift and CV switching, 1 for On or 0 for Off |
 | `powerful_delta` | Powerful start threshold in °C, e.g. `1.0` |
-| `powerful_stop` | Powerful stop threshold in °C, e.g. `0.5` |
+| `powerful_stop` | Powerful stop threshold in °C, default `0.2` |
 | `tank_target` | Tank goal in whole °C |
 | `tank_schedule` | [Weekly tank schedule](controls.md#weekly-tank-schedule), sent as a separate retained message |
 | `prevent_tank_heating` | `1` for On or `0` for Off |

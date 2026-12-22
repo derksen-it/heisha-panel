@@ -374,7 +374,7 @@ only if the user explicitly requests it.
 - In Heat or Heat + Tank, the master requests SetPowerfulMode=0 for any
   active duration once the measured room temperature reaches or exceeds the
   effective CV target minus the shared powerful_stop preference (default
-  0.5 °C, adjustable in 0.1 °C steps). This includes manual and external starts. No target edit is
+  0.2 °C, adjustable in 0.1 °C steps). This includes manual and external starts. No target edit is
   required to stop. Stop takes priority when the thresholds overlap.
   If both Powerful and CV need to stop, send Powerful Off first while Heat is
   active. Recheck CV demand after confirmation or the 15-second timeout.

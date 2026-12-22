@@ -558,7 +558,7 @@ class ServiceTests(unittest.TestCase):
         expected = {"room_sensor": sensor, "target_topic": target, "heishamon": "None", "room_target": "19.5",
                     "cv_up_minutes": "12", "cv_down_minutes": "15",
                     "curve_auto": "0", "powerful_start_on": "1", "powerful_stop_on": "1",
-                    "powerful_stop": "0.5", "powerful_delta": "1.5", "tank_target": "58", "prevent_tank_heating": "1"}
+                    "powerful_stop": "0.2", "powerful_delta": "1.5", "tank_target": "58", "prevent_tank_heating": "1"}
         def retained(topic, value):
             _, messages = self.connect(port, topic)
             reply = messages.get(timeout=3)
@@ -1253,10 +1253,10 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual((message.topic, message.payload), ('service_test/commands/SetPowerfulMode', b'3'))
         self.feedback(observer, 'main/Powerful_Mode_Time', '3')
         self.until(lambda: not self.command(service)['busy'])
-        observer.publish(sensor, '19.99', qos=1).wait_for_publish(3)
+        observer.publish(sensor, '20.29', qos=1).wait_for_publish(3)
         time.sleep(.2)
         self.assertTrue(commands.empty())
-        observer.publish(sensor, '20', qos=1).wait_for_publish(3)
+        observer.publish(sensor, '20.3', qos=1).wait_for_publish(3)
         message = commands.get(timeout=3)
         self.assertEqual((message.topic, message.payload), ('service_test/commands/SetPowerfulMode', b'0'))
         self.feedback(observer, 'main/Powerful_Mode_Time', '0')

@@ -15,6 +15,7 @@
 #include "panel_switchbot.h"
 #include "panel_mqtt.h"
 #include "panel_settings.h"
+#include "panel_settings_platform.h"
 #if CONFIG_HEISHA_OTA_ENABLED
 #include "panel_ota.h"
 
@@ -33,6 +34,9 @@ void app_main(void)
     }
     setenv("TZ", "CET-1CEST,M3.5.0/2,M10.5.0/3", 1);
     tzset();
+    int removed = panel_settings_cleanup_nvs();
+    if (removed < 0) ESP_LOGW("main", "Could not verify removal of obsolete NVS settings");
+    else ESP_LOGI("main", "Removed %d obsolete NVS settings", removed);
     panel_settings_init();
 #ifdef CONFIG_HEISHA_S3_EXTERNAL_STACKS
     bsp_display_cfg_t display = {.lvgl_port_cfg = ESP_LVGL_PORT_INIT_CONFIG()};
@@ -61,7 +65,7 @@ void app_main(void)
         ESP_LOGE("main", "MQTT broker task could not start: %s", esp_err_to_name(mqtt_result));
     }
 #if CONFIG_HEISHA_OTA_ENABLED
-    ESP_ERROR_CHECK(panel_ota_start());
+    ESP_ERROR_CHECK(panel_ota_start(removed));
 #endif
     ESP_LOGI("panel_memory", "task=main stack_min_free=%zu bytes",
              uxTaskGetStackHighWaterMark(NULL) * sizeof(StackType_t));

@@ -34,7 +34,8 @@ static bool reject_curve;
 static bool curve_auto;
 void panel_room_control_input(panel_room_control_input_t *input) {
     *input = (panel_room_control_input_t){
-        .curve_auto = curve_auto, .powerful_edit = powerful_edit, .powerful_stop_tenths = 5, .powerful_stop_enabled = true,
+        .curve_auto = curve_auto, .powerful_edit = powerful_edit,
+        .powerful_stop_tenths = PANEL_POWERFUL_STOP_DEFAULT, .powerful_stop_enabled = true,
         .temperature = {.known = true, .value = measured},
         .target = {.known = true, .value = 20.5f}
     };
@@ -272,11 +273,11 @@ int main(int argc, char **argv) {
     panel_master_tick("fixture", 1883); assert(sends == 5);
     expected_payload = "0";
     powerful_edit = 0;
-    measured = 20;
+    measured = 20.3f;
     assert(!panel_master_queue_cv(expected_command, "0", now_ms+15000, session));
     powerful_mode = 1;
     assert(panel_master_queue_cv(expected_command, "0", now_ms+15000, session));
-    measured = 19.99f;
+    measured = 20.29f;
     panel_master_tick("fixture", 1883); assert(sends == 5);
     measured = 20.5f; expected_payload = "0";
     assert(panel_master_queue_cv(expected_command, "0", now_ms+15000, session));

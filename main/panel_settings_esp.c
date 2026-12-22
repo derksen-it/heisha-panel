@@ -7,6 +7,50 @@
 #include <stdio.h>
 #include <string.h>
 
+static const char *const obsolete[] = {
+    "curve_offsets", "cv_margin", "flow_min", "cv_offsets",
+    "cv_max", "cv_step_up", "cv_step_down"
+};
+
+static int obsolete_count(void)
+{
+    nvs_handle_t handle;
+    esp_err_t result = nvs_open("panel_settings", NVS_READONLY, &handle);
+    if (result == ESP_ERR_NVS_NOT_FOUND) return 0;
+    if (result != ESP_OK) return -1;
+    int count = 0;
+    for (size_t i = 0; i < sizeof(obsolete) / sizeof(*obsolete); ++i) {
+        result = nvs_find_key(handle, obsolete[i], NULL);
+        if (result == ESP_OK) ++count;
+        else if (result != ESP_ERR_NVS_NOT_FOUND) {
+            count = -1;
+            break;
+        }
+    }
+    nvs_close(handle);
+    return count;
+}
+
+int panel_settings_cleanup_nvs(void)
+{
+    if (nvs_flash_init() != ESP_OK) return -1;
+    // Never create a namespace or write flash on clean boots.
+    int count = obsolete_count();
+    if (count <= 0) return count;
+    nvs_handle_t handle;
+    if (nvs_open("panel_settings", NVS_READWRITE, &handle) != ESP_OK) return -1;
+    for (size_t i = 0; i < sizeof(obsolete) / sizeof(*obsolete); ++i) {
+        esp_err_t result = nvs_erase_key(handle, obsolete[i]);
+        if (result != ESP_OK && result != ESP_ERR_NVS_NOT_FOUND) {
+            nvs_close(handle);
+            return -1;
+        }
+    }
+    esp_err_t result = nvs_commit(handle);
+    nvs_close(handle);
+    return result == ESP_OK && obsolete_count() == 0 ? count : -1;
+}
+
 static bool storage_load(char *host, size_t capacity, const char *key)
 {
     if (!host || !capacity) return false;

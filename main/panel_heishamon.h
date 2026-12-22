@@ -178,7 +178,7 @@ bool panel_prevention_get(bool *enabled, bool *publish, bool seed);
 void panel_prevention_published(bool enabled);
 
 #define PANEL_POWERFUL_THRESHOLD_DEFAULT 10
-#define PANEL_POWERFUL_STOP_DEFAULT 5
+#define PANEL_POWERFUL_STOP_DEFAULT 2
 #define PANEL_CV_STEP_UP_DEFAULT 30
 #define PANEL_CV_STEP_DOWN_DEFAULT 15
 #define PANEL_CV_STEP_MAX_MINUTES 1440

@@ -22,6 +22,8 @@ int nvs_get_str(nvs_handle_t, const char *, char *, size_t *);
 void nvs_close(nvs_handle_t);
 int nvs_set_str(nvs_handle_t, const char *, const char *);
 int nvs_commit(nvs_handle_t);
+int nvs_find_key(nvs_handle_t, const char *, int *);
+int nvs_erase_key(nvs_handle_t, const char *);
 """,
     "nvs_flash.h": "#include \"esp_err.h\"\nint nvs_flash_init(void);\n",
     "esp_http_client.h": r"""
@@ -54,10 +56,14 @@ HARNESS = r"""
 #include "nvs.h"
 static const char *stored;
 static size_t stored_length;
-static int missing, closed;
+static int missing, closed, missing_namespace;
 int nvs_flash_init(void) { return ESP_OK; }
 int nvs_open(const char *name, int mode, nvs_handle_t *handle)
-{ (void)name; (void)mode; *handle = 1; return ESP_OK; }
+{
+    assert(!strcmp(name, "panel_settings"));
+    *handle = mode;
+    return missing_namespace ? ESP_ERR_NVS_NOT_FOUND : ESP_OK;
+}
 void nvs_close(nvs_handle_t handle) { (void)handle; ++closed; }
 int nvs_get_str(nvs_handle_t handle, const char *key, char *out, size_t *length)
 {
@@ -67,6 +73,35 @@ int nvs_get_str(nvs_handle_t handle, const char *key, char *out, size_t *length)
     memcpy(out, stored, stored_length);
     *length = stored_length;
     return ESP_OK;
+}
+static unsigned present, commits, fail_commit, fail_erase;
+static unsigned bit(const char *key)
+{
+    const char *allowed[] = {"curve_offsets", "cv_margin", "flow_min", "cv_offsets",
+                             "cv_max", "cv_step_up", "cv_step_down"};
+    for (unsigned i = 0; i < 7; ++i)
+        if (!strcmp(key, allowed[i])) return 1u << i;
+    assert(0 && "Unexpected NVS key");
+    return 0;
+}
+int nvs_find_key(nvs_handle_t h, const char *key, int *type)
+{
+    assert(h == NVS_READONLY && !type);
+    return present & bit(key) ? ESP_OK : ESP_ERR_NVS_NOT_FOUND;
+}
+int nvs_erase_key(nvs_handle_t h, const char *key)
+{
+    assert(h == NVS_READWRITE);
+    if (fail_erase) return 2;
+    if (!(present & bit(key))) return ESP_ERR_NVS_NOT_FOUND;
+    present &= ~bit(key);
+    return ESP_OK;
+}
+int nvs_commit(nvs_handle_t h)
+{
+    assert(h == NVS_READWRITE);
+    ++commits;
+    return fail_commit ? 2 : ESP_OK;
 }
 static void check(const char *bytes, size_t length, bool valid)
 {
@@ -91,6 +126,20 @@ int main(void)
     char oversized[256]; memset(oversized, 'x', sizeof(oversized));
     check(oversized, sizeof(oversized), false);
     missing = 1; check("", 0, true);
+    missing_namespace = 1;
+    assert(panel_settings_cleanup_nvs() == 0 && !commits);
+    missing_namespace = 0;
+    present = 127;
+    assert(panel_settings_cleanup_nvs() == 7 && !present && commits == 1);
+    assert(panel_settings_cleanup_nvs() == 0 && commits == 1);
+    present = 65;
+    assert(panel_settings_cleanup_nvs() == 2 && !present && commits == 2);
+    present = fail_erase = 1;
+    assert(panel_settings_cleanup_nvs() == -1 && commits == 2);
+    fail_erase = 0;
+    fail_commit = 1;
+    assert(panel_settings_cleanup_nvs() == -1 && commits == 3);
+    puts("Selective NVS cleanup passed.");
     puts("Firmware NVS validation passed: valid, missing, NUL, newline, truncated and oversized values.");
 }
 """

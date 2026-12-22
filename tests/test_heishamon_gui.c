@@ -573,13 +573,13 @@ int main(int argc, char **argv)
     assert(!find_text(overlay, "Prevent unnecessary tank heating"));
     assert(find_text(overlay, "Powerful (90 min)") && find_text(overlay, "1.0 °C"));
     lv_obj_t *stop_row = lv_obj_get_parent(find_text(overlay, "Powerful off"));
-    assert(find_text(stop_row, "0.5 °C"));
+    assert(find_text(stop_row, "0.2 °C"));
     tap_button(pointer, lv_obj_get_parent(find_text(stop_row, "-")));
-    assert(find_text(stop_row, "0.4 °C"));
+    assert(find_text(stop_row, "0.1 °C"));
     tap_button(pointer, lv_obj_get_parent(find_text(stop_row, "+")));
-    assert(find_text(stop_row, "0.5 °C"));
+    assert(find_text(stop_row, "0.2 °C"));
     tap_button(pointer, lv_obj_get_parent(find_text(stop_row, "+")));
-    assert(find_text(stop_row, "0.6 °C"));
+    assert(find_text(stop_row, "0.3 °C"));
     lv_obj_t *start_row = lv_obj_get_parent(find_text(overlay, "Powerful (90 min)"));
     lv_obj_t *start = find_type(start_row, &lv_switch_class), *stop = find_type(stop_row, &lv_switch_class);
     assert(start && stop && lv_obj_has_state(start, LV_STATE_CHECKED) && lv_obj_has_state(stop, LV_STATE_CHECKED));
@@ -726,7 +726,7 @@ int main(int argc, char **argv)
     }
     panel_settings_init(); // Simulate reading the persisted address at startup.
     panel_settings_snapshot(&settings);
-    assert(settings.powerful_threshold_tenths == 15 && settings.powerful_stop_tenths == 6);
+    assert(settings.powerful_threshold_tenths == 15 && settings.powerful_stop_tenths == 3);
     assert(settings.powerful_start_enabled && !settings.powerful_stop_enabled);
     assert(!strcmp(settings.host, "heishamon.local"));
     panel_control_snapshot(&saved_control);

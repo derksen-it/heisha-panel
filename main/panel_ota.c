@@ -37,6 +37,7 @@ static atomic_uint gui_ticks;
 static atomic_bool upload_ready;
 static atomic_bool reboot_pending;
 static atomic_bool supervisor_started;
+static int nvs_removed;  // Verified at startup, -1 if cleanup failed.
 extern const char graphs_page[] asm("_binary_graphs_html_start");
 extern const char ota_page[] asm("_binary_ota_html_start");
 
@@ -104,9 +105,9 @@ static esp_err_t status_get(httpd_req_t *request)
     }
     char response[192];
     snprintf(response, sizeof(response),
-             "{\"version\":\"%s\",\"slot\":\"%s\",\"capacity\":%lu,\"firmware\":\"%s\",\"ready\":%s}",
+             "{\"version\":\"%s\",\"slot\":\"%s\",\"capacity\":%lu,\"firmware\":\"%s\",\"nvs_removed\":%d,\"ready\":%s}",
              version, running ? running->label : "unknown",
-             (unsigned long)(next ? next->size : 0), PANEL_OTA_FILENAME,
+             (unsigned long)(next ? next->size : 0), PANEL_OTA_FILENAME, nvs_removed,
              atomic_load(&upload_ready) && !atomic_load(&reboot_pending) ? "true" : "false");
     httpd_resp_set_type(request, "application/json");
     httpd_resp_set_hdr(request, "Cache-Control", "no-store");
@@ -324,9 +325,10 @@ failed:
     vTaskDelete(NULL);
 }
 
-esp_err_t panel_ota_start(void)
+esp_err_t panel_ota_start(int removed)
 {
     if (atomic_exchange(&supervisor_started, true)) return ESP_ERR_INVALID_STATE;
+    nvs_removed = removed;
     if (xTaskCreate(supervisor, "panel_ota", 8192, NULL, 4, NULL) != pdPASS) {
         atomic_store(&supervisor_started, false);
         return ESP_ERR_NO_MEM;

@@ -231,15 +231,15 @@ class SettingsTest(unittest.TestCase):
 
     def test_powerful_stop(self):
         probe = self.probe()
-        self.assertEqual(self.command(probe)["cutoff"], 5)
-        for value in (300, 299, 6, 4, 1, 0):
+        self.assertEqual(self.command(probe)["cutoff"], 2)
+        for value in (300, 299, 6, 5, 4, 1, 0):
             self.assertTrue(self.command(probe, f"cutoff {value}")["ok"])
             self.assertEqual(self.command(self.probe())["cutoff"], value)
         for value in (-1, 301):
             self.assertFalse(self.command(probe, f"cutoff {value}")["ok"])
         self.assertEqual(self.command(self.probe())["boost"], 10)
         Path(str(self.path) + ".stop").write_text("heisha-settings-v1\npowerful_stop=301\n")
-        self.assertEqual(self.command(self.probe())["cutoff"], 5)
+        self.assertEqual(self.command(self.probe())["cutoff"], 2)
 
     def test_powerful_threshold(self):
         probe = self.probe()
