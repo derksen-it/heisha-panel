@@ -1,6 +1,7 @@
 #include "panel_memory.h"
 
 #include <string.h>
+#include <stdatomic.h>
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_memory_utils.h"
@@ -30,11 +31,8 @@ void panel_memory_start(void)
     }
 }
 
-void panel_memory_log(void)
+static void log_stacks(void)
 {
-    log_heap("internal", MALLOC_CAP_INTERNAL);
-    log_heap("PSRAM", MALLOC_CAP_SPIRAM);
-
     // Allow tasks to start between counting and taking the snapshot.
     const UBaseType_t capacity = uxTaskGetNumberOfTasks() + 4;
     typedef char task_name_t[configMAX_TASK_NAME_LEN];
@@ -71,3 +69,27 @@ void panel_memory_log(void)
     }
     heap_caps_free(tasks);
 }
+
+void panel_memory_log(void)
+{
+    log_heap("internal", MALLOC_CAP_INTERNAL);
+    log_heap("PSRAM", MALLOC_CAP_SPIRAM);
+#if !CONFIG_IDF_TARGET_ESP32S3
+    log_stacks();
+#endif
+}
+
+#if CONFIG_IDF_TARGET_ESP32S3
+// uxTaskGetSystemState scans PSRAM stacks under the kernel lock. On the S3
+// this can delay the RGB bounce-buffer refill long enough to restart DMA.
+static atomic_bool stacks_requested;
+void panel_memory_request_stacks(void)
+{
+    atomic_store(&stacks_requested, true);
+}
+
+void panel_memory_poll_stacks(void)
+{
+    if (atomic_exchange(&stacks_requested, false)) log_stacks();
+}
+#endif

@@ -10,11 +10,19 @@ config HEISHA_SNTP_LOG
         Leave general DNS and packet logging disabled.
 
 config HEISHA_REMOTE_CONSOLE
-    bool "Enable USB administration for relay development"
+    bool "Enable local USB relay commands"
+    default y if IDF_TARGET_ESP32P4 || IDF_TARGET_ESP32S3
+    help
+        Accept relay commands over the physical serial console.
+        Pairing shows the QR code on the display only.
+
+config HEISHA_REMOTE_CONSOLE_EXPORT
+    bool "Allow private pairing data export for hardware tests"
+    depends on HEISHA_REMOTE_CONSOLE
     default n
     help
-        Accept pairing and approval commands over the physical serial console.
-        Keep off during normal use. Pairing responses contain private QR data.
+        For isolated hardware tests only. The remote export command returns
+        a private invitation over USB. Never capture it in diagnostic logs.
 
 config HEISHA_MEMORY_LOG
     bool

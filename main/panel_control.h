@@ -15,6 +15,7 @@ typedef struct {
     panel_reset_status_t reset_status;
     bool available, busy, cv_busy, curve_pending, tank_control;
     bool tank_pending, tank_failed, tank_heating;
+    bool cv_target_pending, cv_setting_pending, tank_setting_pending;
     bool functions_known, cv_on, tank_on;
     int curve_target, tank_target;
     char message[128];

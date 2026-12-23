@@ -19,9 +19,27 @@ with tempfile.TemporaryDirectory(prefix="heisha-relay-snapshot-") as temporary:
         str(root / "tests/test_relay_snapshot.c"), str(cjson / "cJSON.c"), "-lm", "-o", str(binary),
     ], check=True)
     lines = subprocess.check_output([str(binary)], text=True, timeout=10).splitlines()
-    initial, live, invalid, stale, lost, scheduled, paused, modes, combined = map(json.loads, lines)
+    initial, live, invalid, stale, lost, scheduled, paused, modes, combined, thermostat, unknown, direct, idle, dhw, pending, defrost, standby = map(json.loads, lines)
+    assert initial["request_phone_name"] and "request_phone_name" not in live
+    assert all(initial[k] is None for k in ("operating_mode", "heating_mode", "zone_sensor", "pump_power"))
+    assert live["operating_mode"] == 4 and live["pump_power"] == 1
+    assert live["heating_mode"] == live["zone_sensor"] == 0
+    assert thermostat["zone_sensor"] == 2 and unknown["zone_sensor"] == 2
+    assert direct["heating_mode"] == 1 and direct["operating_mode"] == 3 and direct["zone_sensor"] == 0
+    assert direct["curve_shift"] is None
+    assert idle["heating_on"] and idle["cv_status"] == idle["tank_status"] == "Idle", idle
+    assert live["cv_status"] == "Heating" and live["tank_status"] == "Ready"
+    assert dhw["cv_status"] == "Paused" and dhw["tank_status"] == "Heating water"
+    assert pending["tank_status"] == "Setting target..." and pending["cv_status"] == "Paused"
+    assert defrost["cv_status"] == "Defrosting" and defrost["tank_status"] == "Paused"
+    assert standby["cv_status"] == standby["tank_status"] == "Standby"
+    assert "room_pump_target" not in live
+    assert thermostat["room_pump_target"] == 23 and thermostat["room_target"] == 20.5
+    assert unknown["room_pump_target"] is None
     assert all(value is None for key, value in initial.items() if key.endswith("temperature"))
     assert initial["heating_on"] is None and initial["cop"] is None
+    assert live["control_seq"] == 10 and live["controls"] == 1023 and live["control_result"] == 0
+    assert stale["controls"] & (1 << 2 | 1 << 3 | 1 << 9) == 0
     assert live["type"] == "heisha-panel.cv" and live["version"] == 1
     assert abs(live["room_temperature"] - 20.1) < 0.0001
     assert live["room_target"] == 20.5 and live["heating_on"] is True

@@ -620,11 +620,17 @@ void panel_target_receive_local(int tenths, bool replay)
     pthread_mutex_unlock(&mutex);
 }
 
+// Caller holds the model mutex.
+static bool target_ready_to_publish(bool seed)
+{
+    return (target_pending || (seed && !shared_target_received)) &&
+           *target_model.selected && shared_target_tenths && target_model.temperature.known;
+}
+
 bool panel_target_publication(char topic[PANEL_ROOM_TOPIC_MAX + 1], int *tenths, bool seed)
 {
     pthread_mutex_lock(&mutex);
-    bool ready = (target_pending || (seed && !shared_target_received)) &&
-                 *target_model.selected && shared_target_tenths && target_model.temperature.known;
+    bool ready = target_ready_to_publish(seed);
     if (ready) {
         strcpy(topic, target_model.selected);
         *tenths = shared_target_tenths;
@@ -1318,6 +1324,7 @@ void panel_heishamon_snapshot(uint64_t now_ms, panel_hm_snapshot_t *snapshot)
     snapshot->live_mqtt_feedback = model.live_mqtt_received && fresh(now_ms, model.live_mqtt_ms);
     // Expiry, malformed telemetry and retained clears cannot end an incident.
     snapshot->fault_blocked = model.fault.id != 0;
+    snapshot->room_target_pending = target_ready_to_publish(false);
     snapshot->cv_warming_up = cv_warming_up(now_ms);
     snapshot->mqtt_status = model.mqtt_unavailable ? PANEL_HM_UNAVAILABLE :
         model.mqtt_offline ? PANEL_HM_OFFLINE : !model.mqtt_received ? PANEL_HM_WAITING :

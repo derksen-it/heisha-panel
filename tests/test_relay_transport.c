@@ -9,7 +9,7 @@
  */
 static char saved[1536];
 bool panel_settings_relay_load(char *out, size_t cap) {
-  if (!saved[0] || strlen(saved) >= cap)
+  if (strlen(saved) >= cap)
     return false;
   strcpy(out, saved);
   return true;
@@ -20,13 +20,30 @@ bool panel_settings_relay_save(const char *text) {
   strcpy(saved, text);
   return true;
 }
-bool panel_relay_snapshot(uint64_t now, char *out, size_t cap) {
+static int room_target = 205;
+bool panel_relay_snapshot(uint64_t now, char *out, size_t cap,
+                          panel_offer_t *offer, int32_t result) {
   (void)now;
-  const char *json =
-      "{\"type\":\"heisha-panel.cv\",\"version\":1,\"room_target\":20.5}";
-  if (strlen(json) >= cap)
+  int n = snprintf(out, cap,
+      "{\"type\":\"heisha-panel.cv\",\"version\":1,\"room_target\":%.1f,"
+      "\"control_seq\":%u,\"control_result\":%d}",
+      room_target / 10.0, offer->sequence, result);
+  return n > 0 && (size_t)n < cap;
+}
+unsigned panel_relay_execute(uint64_t now, const panel_offer_t *offer, unsigned action, int *value) {
+  (void)now; (void)offer;
+  if (action != REMOTE_ROOM_TARGET || *value != 5) return RELAY_LIMIT;
+  room_target += *value;
+  *value = room_target;
+  return RELAY_OK;
+}
+bool panel_relay_apply(uint64_t now, const panel_offer_t *offer,
+                       unsigned action, int value) {
+  (void)now;
+  (void)offer;
+  if (action != REMOTE_ROOM_TARGET || value != 210)
     return false;
-  strcpy(out, json);
+  room_target = value;
   return true;
 }
 int main(int argc, char **argv) {
@@ -44,9 +61,6 @@ int main(int argc, char **argv) {
     if (!strcmp(line, "pair\n")) {
       assert(panel_remote_pair(qr, sizeof(qr)));
       puts(qr);
-    } else if (!strcmp(line, "approve\n")) {
-      assert(panel_remote_approve(0));
-      puts("APPROVED");
     }
   }
   panel_relay_stop();

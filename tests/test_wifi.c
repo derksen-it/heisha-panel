@@ -9,7 +9,7 @@ typedef int esp_err_t, nvs_handle_t, esp_event_base_t, esp_netif_t, wifi_init_co
 typedef int EventBits_t, portMUX_TYPE;
 typedef void *EventGroupHandle_t;
 typedef void *esp_event_handler_instance_t;
-typedef struct { const char *server; void (*sync_cb)(struct timeval *); } esp_sntp_config_t;
+typedef struct { const char *servers[3]; unsigned count; void (*sync_cb)(struct timeval *); } esp_sntp_config_t;
 typedef struct { unsigned addr; } ip4_t;
 typedef struct { struct { unsigned type; struct { ip4_t ip4; } u_addr; } ip; } esp_netif_dns_info_t;
 enum { ESP_NETIF_DNS_MAIN, ESP_IPADDR_TYPE_V4 = 0 };
@@ -45,7 +45,10 @@ enum { ESP_OK, ESP_FAIL, ESP_ERR_INVALID_STATE, ESP_ERR_NO_MEM, ESP_ERR_TIMEOUT,
 #define esp_err_to_name(err) ((void)(err), "mock error")
 #define ESP_LOGW ESP_LOGE
 #define ESP_LOGI ESP_LOGE
-#define ESP_NETIF_SNTP_DEFAULT_CONFIG(s) {.server=(s)}
+#define CONFIG_LWIP_SNTP_MAX_SERVERS 3
+#define ESP_SNTP_SERVER_LIST(...) {__VA_ARGS__}
+#define ESP_NETIF_SNTP_DEFAULT_CONFIG_MULTIPLE(n,list) {.servers=list, .count=(n)}
+#define ESP_NETIF_SNTP_DEFAULT_CONFIG(s) {.servers={(s)}, .count=1}
 #define esp_netif_sntp_init(p) (++starts, clock_config=*(p), starts <= failures ? ESP_FAIL : ESP_OK)
 static esp_err_t esp_netif_get_dns_info(esp_netif_t *netif, int which, esp_netif_dns_info_t *dns)
 {
@@ -181,7 +184,15 @@ static void vTaskDelay(unsigned ticks)
             return;
         }
         if (failures) assert(ms - sntp_start_ms == SNTP_DELAY_MS + 5200);
-        assert(starts == failures + 1 && !strcmp(clock_config.server, "pool.ntp.org"));
+        assert(starts == failures + 1);
+#if CONFIG_IDF_TARGET_ESP32P4
+        assert(clock_config.count == 3);
+        assert(!strcmp(clock_config.servers[0], "162.159.200.1"));
+        assert(!strcmp(clock_config.servers[1], "216.239.35.0"));
+#else
+        assert(clock_config.count == 1);
+#endif
+        assert(!strcmp(clock_config.servers[clock_config.count - 1], "pool.ntp.org"));
         assert(!panel_time_synchronized());
         ms = sntp_start_ms + 12345;
         clock_config.sync_cb(NULL);

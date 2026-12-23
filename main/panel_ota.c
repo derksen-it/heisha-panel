@@ -23,6 +23,9 @@
 #include "sdkconfig.h"
 
 #include "panel_memory.h"
+#if CONFIG_IDF_TARGET_ESP32S3
+#include "panel_display_diag.h"
+#endif
 
 #if CONFIG_IDF_TARGET_ESP32S3
 #define PANEL_OTA_CHIP_ID ESP_CHIP_ID_ESP32S3
@@ -340,6 +343,10 @@ static void supervisor(void *argument)
             ESP_LOGW(TAG, "Firmware not yet confirmed; waiting for GUI/Wi-Fi. A reset will roll back pending OTA firmware.");
             next_notice = now + 60000;
         }
+#if CONFIG_IDF_TARGET_ESP32S3
+        panel_display_diag_poll(now);
+        panel_memory_poll_stacks();
+#endif
         if (boot_confirmed && now >= next_memory_log) {
             panel_memory_log();
             next_memory_log = now + 60000;

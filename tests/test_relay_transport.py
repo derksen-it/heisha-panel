@@ -12,6 +12,7 @@ from pathlib import Path
 import queue
 import shlex
 import ssl
+import sys
 import subprocess
 import tempfile
 import threading
@@ -21,13 +22,15 @@ from websockets.exceptions import ConnectionClosed
 
 root = Path(__file__).resolve().parents[1]
 build = root / 'build/desktop'
-lib = c.CDLL(str(build / 'relay/libheisha_noise_api.so'))
+suffix = '.dylib' if sys.platform == 'darwin' else '.so'
+lib = c.CDLL(str(build / 'relay' / ('libheisha_noise_api' + suffix)))
 lib.hn_new.restype = c.c_void_p
 lib.hn_new.argtypes = [c.c_int, c.c_int, c.c_void_p, c.c_void_p, c.c_void_p, c.c_void_p]
 for name, types in {
     'hn_keypair': [c.c_void_p, c.c_void_p],
     'hn_write': [c.c_void_p, c.c_void_p, c.c_size_t],
     'hn_read': [c.c_void_p, c.c_void_p, c.c_size_t],
+    'hn_seal': [c.c_void_p, c.c_void_p, c.c_size_t, c.c_size_t],
     'hn_open': [c.c_void_p, c.c_void_p, c.c_size_t],
     'hn_free': [c.c_void_p],
 }.items():
@@ -36,6 +39,9 @@ for name, types in {
 def key(text):
     return (c.c_ubyte * 32).from_buffer_copy(bytes.fromhex(text))
 
+# Link the same TLS libraries as the desktop build, also on Homebrew.
+cache = dict(line.split('=', 1) for line in (build / 'CMakeCache.txt').read_text().splitlines()
+             if line.startswith('OPENSSL_') and '=' in line)
 with tempfile.TemporaryDirectory(prefix='heisha-relay-transport-') as temporary:
     work = Path(temporary)
     binary = work / 'transport'
@@ -47,7 +53,8 @@ with tempfile.TemporaryDirectory(prefix='heisha-relay-transport-') as temporary:
         str(build / 'relay/libheisha_relay.a'), str(build / '_deps/panel_cjson-src/cJSON.c'),
         str(build / '_deps/panel_websockets-build/lib/libwebsockets.a'),
         '-L', str(build / 'relay'), '-lheisha_noise_api', '-Wl,-rpath,' + str(build / 'relay'),
-        '-lssl', '-lcrypto', '-lm', '-o', str(binary),
+        cache.get('OPENSSL_SSL_LIBRARY:FILEPATH', '-lssl'),
+        cache.get('OPENSSL_CRYPTO_LIBRARY:FILEPATH', '-lcrypto'), '-lm', '-o', str(binary),
     ], check=True)
     certificate, private_key = work / 'cert.pem', work / 'key.pem'
     subprocess.run([
@@ -135,10 +142,8 @@ with tempfile.TemporaryDirectory(prefix='heisha-relay-transport-') as temporary:
                 assert response[3] == (2 if pairing else 5) and response[4:20] == sid
                 assert lib.hn_read(session, c.c_char_p(response[20:]), len(response) - 20) == 0
                 if pairing:
+                    assert frames.empty(), 'Incomplete pairing released data'
                     send(3, write())
-                    time.sleep(.3)
-                    assert frames.empty(), 'Local approval was bypassed'
-                    assert command(process, 'approve') == 'APPROVED'
                 return session, sid
 
             def plaintext(expected_sid):
@@ -151,14 +156,29 @@ with tempfile.TemporaryDirectory(prefix='heisha-relay-transport-') as temporary:
 
             session, sid = handshake(True)
             assert plaintext(sid) == b'ready'
-            assert json.loads(plaintext(sid))['room_target'] == 20.5
+            initial = json.loads(plaintext(sid))
+            assert initial['room_target'] == 20.5
+            for request_id, step in [(1, 5), (2, 9)]:
+                body = b'C2' + request_id.to_bytes(4, 'big') + initial['control_seq'].to_bytes(4, 'big') + bytes([0, 0, step])
+                buf = c.create_string_buffer(body, 64)
+                n = lib.hn_seal(session, buf, len(body), 64)
+                assert n > 0
+                connection.send(b'HP\x02\x06' + sid + buf.raw[:n])
+            replies = []
+            while len(replies) < 2:
+                frame = plaintext(sid)
+                if frame.startswith(b'R2'):
+                    replies.append(frame)
+            assert replies == [b'R2' + n.to_bytes(4, 'big') + bytes([code, 0, value])
+                               for n, code, value in [(1, 0, 210), (2, 6, 9)]]
+            assert json.loads(plaintext(sid))['room_target'] == 21
             connection.close()
             lib.hn_free(session); session = None
             connection = connections.get(timeout=8)
             while not frames.empty(): frames.get_nowait()
             session, sid = handshake(False)
             assert plaintext(sid) == b'ready'
-            assert json.loads(plaintext(sid))['room_target'] == 20.5
+            assert json.loads(plaintext(sid))['room_target'] == 21
             errors = finish(process)
             assert qr['channel'] not in errors and qr['secret'] not in errors
         finally:
@@ -167,4 +187,4 @@ with tempfile.TemporaryDirectory(prefix='heisha-relay-transport-') as temporary:
                 process.kill(); process.wait()
         server.shutdown()
         thread.join(timeout=5)
-print('Desktop verified WSS, local approval, encrypted telemetry, reconnect and shutdown passed.')
+print('Desktop verified WSS, automatic pairing, encrypted telemetry, reconnect and shutdown passed.')

@@ -23,6 +23,7 @@ DESKTOP = ROOT / "build/desktop"
 HARNESS = r'''
 #define _POSIX_C_SOURCE 200809L
 #include "panel_control.h"
+#include "panel_card_status.h"
 #include "panel_heishamon.h"
 #include "panel_settings.h"
 #include "panel_time.h"
@@ -83,7 +84,10 @@ int main(void) {
         panel_control_snapshot(&view);
         panel_room_control_input_t room;
         panel_room_control_input(&room);
-        printf("CONTROL {\"ok\":%s,\"available\":%s,\"busy\":%s,\"inputs_known\":%s,\"curve_pending\":%s,\"curve_target\":%d,\"message\":\"%s\"}\n",
+        panel_hm_snapshot_t model;
+        panel_heishamon_snapshot(panel_now_ms(), &model);
+        printf("CONTROL {\"cv_status\":\"%s\",\"tank_status\":\"%s\",\"ok\":%s,\"available\":%s,\"busy\":%s,\"inputs_known\":%s,\"curve_pending\":%s,\"curve_target\":%d,\"message\":\"%s\"}\n",
+            panel_card_status(&model, &view, false), panel_card_status(&model, &view, true),
             ok ? "true" : "false", view.available ? "true" : "false",
             view.busy ? "true" : "false", room.temperature.known && room.target.known ? "true" : "false",
             view.curve_pending ? "true" : "false", view.curve_target, view.message);
@@ -290,6 +294,9 @@ class ControlTest(unittest.TestCase):
         self.command("tank_timer 2")
         msg = self.messages.get(timeout=3)
         self.assertEqual((msg.topic, msg.payload, msg.retain), ("panel_test/commands/SetForceDHW", b"1", False))
+        state = self.command()
+        self.assertEqual(state["tank_status"], "Applying settings...")
+        self.assertNotEqual(state["cv_status"], "Applying settings...")
         self.feedback("Force_DHW_State", "1")
         self.wait(lambda state: not state["busy"])
         self.feedback("DHW_Target_Temp", "48")
@@ -421,8 +428,10 @@ class ControlTest(unittest.TestCase):
         message = self.messages.get(timeout=3)
         self.assertEqual((message.topic, message.payload, message.qos, message.retain),
                          ("panel_test/commands/SetZ1HeatRequestTemperature", str(expected).encode(), 0, False))
+        self.assertEqual(self.command()["cv_status"], "Setting target...")
         self.feedback("Z1_Heat_Request_Temp", str(expected))
         self.wait(lambda state: not state["busy"])
+        self.assertNotEqual(self.command()["cv_status"], "Setting target...")
 
     def test_internal_thermostat_with_powerful(self):
         self.enable_room_control()
@@ -702,6 +711,8 @@ class ControlTest(unittest.TestCase):
         for expected in (-2, -1, 0):
             state = self.command("curve 1")
             self.assertTrue(state["ok"])
+            self.assertEqual(state["cv_status"], "Applying settings...")
+            self.assertNotEqual(state["tank_status"], "Applying settings...")
             self.assertEqual(state["curve_target"], expected)
             self.assertTrue(state["curve_pending"])
         self.feedback("Z1_Heat_Request_Temp", "-3")

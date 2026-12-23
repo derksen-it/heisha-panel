@@ -146,8 +146,10 @@ bool panel_remote_platform_start(void) {
   return result == pdPASS;
 }
 #if CONFIG_HEISHA_REMOTE_CONSOLE
-/* Physical USB administration, never an HTTP/MQTT/relay endpoint. Pairing data
- * is returned only to an explicit local command, not to diagnostic logging. */
+#include "bsp/esp-bsp.h"
+#include "panel_gui.h"
+#include "panel_memory.h"
+/* Physical USB administration only. */
 static void console(void *arg) {
   (void)arg;
   char line[320];
@@ -179,30 +181,42 @@ static void console(void *arg) {
       continue;
     if (!strncmp(line, "remote enable ", 14))
       printf("REMOTE_RESULT %d\n", panel_remote_enable(line + 14));
-    else if (!strcmp(line, "remote pair")) {
+    else if (!strcmp(line, "remote pair") || !strcmp(line, "remote close")) {
+      bool ok = bsp_display_lock(1000);
+      if (ok) {
+        ok = panel_gui_remote_pair(!strcmp(line, "remote pair"));
+        bsp_display_unlock();
+      }
+      printf("REMOTE_RESULT %d\n", ok);
+#if CONFIG_HEISHA_REMOTE_CONSOLE_EXPORT
+    } else if (!strcmp(line, "remote export") && panel_utc_now_ms()) {
       char qr[PANEL_REMOTE_QR];
       if (panel_remote_pair(qr, sizeof(qr)))
         printf("REMOTE_QR %s\n", qr);
       else
         puts("REMOTE_RESULT 0");
       memset(qr, 0, sizeof(qr));
-    } else if (!strncmp(line, "remote approve ", 15)) {
-      unsigned n;
-      if (sscanf(line + 15, "%u", &n) == 1)
-        printf("REMOTE_RESULT %d\n", n > 0 && panel_remote_approve(n - 1));
+#endif
     } else if (!strncmp(line, "remote remove ", 14)) {
       unsigned n;
       if (sscanf(line + 14, "%u", &n) == 1)
         printf("REMOTE_RESULT %d\n", n > 0 && panel_remote_remove(n - 1));
     } else if (!strcmp(line, "remote disable")) {
       printf("REMOTE_RESULT %d\n", panel_remote_disable());
+#if CONFIG_IDF_TARGET_ESP32S3
+    } else if (!strcmp(line, "remote stacks")) {
+      panel_memory_request_stacks();
+      puts("REMOTE_RESULT 1");
+#endif
     } else if (!strcmp(line, "remote status")) {
       panel_remote_view_t view;
       panel_remote_view(&view);
       printf(
-          "REMOTE_STATUS enabled=%d connected=%d sessions=%u paired=%d%d%d\n",
+          "REMOTE_STATUS enabled=%d connected=%d sessions=%u paired=%d%d%d clock=%d inviting=%d\n",
           view.enabled, view.connected, view.sessions, view.paired[0],
-          view.paired[1], view.paired[2]);
+          view.paired[1], view.paired[2], panel_utc_now_ms() != 0, view.inviting);
+    } else if (!strncmp(line, "remote ", 7)) {
+      puts("REMOTE_RESULT 0");
     }
     fflush(stdout);
   }

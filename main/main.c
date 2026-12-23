@@ -11,6 +11,9 @@
 #include "bsp/esp-bsp.h"
 #include "bsp/display.h"
 #include "panel_gui.h"
+#if CONFIG_IDF_TARGET_ESP32S3
+#include "panel_display_diag.h"
+#endif
 #include "panel_heishamon.h"
 #include "panel_wifi.h"
 #include "panel_switchbot.h"
@@ -62,6 +65,9 @@ void app_main(void)
 
     ESP_ERROR_CHECK(panel_wifi_start());
     panel_gui_start();
+#if CONFIG_IDF_TARGET_ESP32S3
+    panel_display_diag_start();
+#endif
 
 #if CONFIG_HEISHA_OTA_ENABLED
     ESP_ERROR_CHECK(lv_timer_create(gui_heartbeat, 1000, NULL) != NULL ? ESP_OK : ESP_ERR_NO_MEM);

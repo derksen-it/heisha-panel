@@ -13,6 +13,7 @@
 #include "panel_settings.h"
 #include "panel_schedule.h"
 #include "panel_control.h"
+#include "panel_card_status.h"
 #include "panel_room.h"
 #include "panel_tank.h"
 #include "panel_master.h"
@@ -1924,85 +1925,211 @@ static void setup_finish(lv_event_t *event)
 
 #if defined(ESP_PLATFORM) || defined(PANEL_DESKTOP)
 #include "panel_remote.h"
-static lv_obj_t *remote_page, *remote_qr, *remote_server, *remote_status, *remote_phone[3], *remote_action[3], *remote_keyboard;
+static lv_obj_t *remote_page, *remote_settings, *remote_server, *remote_status, *remote_keyboard;
+static lv_obj_t *remote_state, *remote_toggle, *remote_pair_button, *remote_phone[3], *remote_action[3];
+static lv_obj_t *remote_scan, *remote_code_card, *remote_scan_status;
 static lv_timer_t *remote_timer;
-static uint64_t remote_qr_until, remote_error_until;
+static uint64_t remote_qr_until, remote_error_until, remote_wait_until;
+static bool remote_show_scan(void);
+
+static void remote_hide_scan(void)
+{
+    if (!remote_scan) return;
+    lv_obj_delete(remote_scan);
+    remote_scan = NULL;
+    remote_qr_until = 0;
+    lv_obj_remove_flag(remote_settings, LV_OBJ_FLAG_HIDDEN);
+}
+
+static void remote_cancel_scan(lv_event_t *event)
+{
+    (void)event;
+    panel_remote_cancel_pair();
+    remote_hide_scan();
+}
+
 static void remote_refresh(lv_timer_t *timer)
 {
     (void)timer;
     if (!remote_page) return;
-    panel_remote_view_t view; panel_remote_view(&view);
+    panel_remote_view_t view;
+    panel_remote_view(&view);
+    const uint64_t now = panel_now_ms();
     char text[96];
-    snprintf(text, sizeof(text), "%s  |  %u/3 phones online", !view.enabled ? "Disabled" : !view.active ? "Ready to pair" : view.connected ? "Relay connected" : "Connecting", view.sessions);
-    if (panel_now_ms() >= remote_error_until) set_text(remote_status, text);
-    if (remote_qr_until && (!view.active || panel_now_ms() >= remote_qr_until)) { lv_obj_add_flag(remote_qr, LV_OBJ_FLAG_HIDDEN); remote_qr_until = 0; }
-    for (unsigned i = 0; i < 3; ++i) {
-        if (view.pending[i]) lv_obj_add_flag(remote_qr, LV_OBJ_FLAG_HIDDEN);
-        snprintf(text, sizeof(text), "Phone %u: %s", i+1, view.pending[i] ? "Allow this phone?" : view.paired[i] ? "Paired" : "Not paired");
+    unsigned paired = 0;
+    for (unsigned i = 0; i < PANEL_REMOTE_PHONES; ++i) {
+        paired += view.paired[i];
+        const char *name = view.names[i][0] ? view.names[i] : "Paired";
+        snprintf(text, sizeof(text), "Phone %u: %s", i + 1, view.paired[i] ? name : "Not paired");
         set_text(remote_phone[i], text);
-        lv_label_set_text(lv_obj_get_child(remote_action[i],0), view.pending[i] ? "Allow" : "Remove");
-        if (view.pending[i] || view.paired[i]) lv_obj_remove_state(remote_action[i], LV_STATE_DISABLED);
-        else lv_obj_add_state(remote_action[i], LV_STATE_DISABLED);
+        lv_obj_set_flag(remote_action[i], LV_OBJ_FLAG_HIDDEN, !view.paired[i]);
     }
+    bool clock_ready = panel_utc_now_ms() != 0;
+    if (!view.enabled || paired == PANEL_REMOTE_PHONES || now >= remote_wait_until)
+        remote_wait_until = 0;
+    if (remote_wait_until && clock_ready) {
+        remote_wait_until = 0;
+        if (remote_show_scan()) panel_remote_view(&view);
+        else {
+            remote_error_until = now + 5000;
+            set_text(remote_status, "Could not start pairing. Please try again.");
+        }
+    }
+    set_text(lv_obj_get_child(remote_pair_button, 0), remote_wait_until ? "Cancel" : "Pair phone");
+    set_text(remote_state, view.enabled ? "Enabled" : "Disabled");
+    lv_obj_set_style_text_color(remote_state, lv_color_hex(view.enabled ? 0x69DDBC : MUTED), 0);
+    set_text(lv_obj_get_child(remote_toggle, 0), view.enabled ? "Disable" : "Enable");
+    lv_obj_set_state(remote_server, LV_STATE_DISABLED, view.enabled);
+    lv_obj_set_state(remote_pair_button, LV_STATE_DISABLED, !view.enabled || paired == PANEL_REMOTE_PHONES);
+    lv_obj_set_style_opa(remote_pair_button, LV_OPA_40, LV_STATE_DISABLED);
+    if (now >= remote_error_until) {
+        if (!view.enabled) snprintf(text, sizeof(text), "Enable remote access to pair a phone.");
+        else if (remote_wait_until) snprintf(text, sizeof(text), "Waiting for clock sync. Pairing will start automatically.");
+        else if (!clock_ready) snprintf(text, sizeof(text), "Waiting for clock sync. Check Wi-Fi.");
+        else if (!view.active) snprintf(text, sizeof(text), "Ready to pair");
+        else if (!view.connected) snprintf(text, sizeof(text), "Connecting to relay...");
+        else snprintf(text, sizeof(text), "Relay connected  |  %u/3 phones online", view.sessions);
+        set_text(remote_status, text);
+    }
+    if (!remote_scan) return;
+    if (!view.inviting || now >= remote_qr_until) {
+        remote_hide_scan();
+        return;
+    }
+    lv_obj_set_flag(remote_code_card, LV_OBJ_FLAG_HIDDEN, !view.connected);
+    unsigned seconds = (unsigned)((remote_qr_until - now + 999) / 1000);
+    if (view.connected)
+        snprintf(text, sizeof(text), "Scan to pair  |  %u:%02u remaining", seconds / 60, seconds % 60);
+    else
+        snprintf(text, sizeof(text), "Connecting to relay... Check Wi-Fi if this persists.");
+    set_text(remote_scan_status, text);
+    lv_obj_set_y(remote_scan_status, px(view.connected ? 570 : 330));
 }
+
 static void remote_deleted(lv_event_t *event)
 {
     if (lv_event_get_target(event) != remote_page) return;
+    if (remote_scan) panel_remote_cancel_pair();
     if (remote_timer) lv_timer_delete(remote_timer);
-    remote_timer = NULL; remote_page = NULL; remote_qr_until = remote_error_until = 0;
+    remote_timer = NULL;
+    remote_page = remote_scan = NULL;
+    remote_qr_until = remote_error_until = remote_wait_until = 0;
 }
+
 static void remote_close(lv_event_t *event) { (void)event; if (remote_page) lv_obj_delete(remote_page); }
 static void remote_key_ready(lv_event_t *event)
 {
-    if (lv_event_get_code(event) == LV_EVENT_READY || lv_event_get_code(event) == LV_EVENT_CANCEL) lv_obj_add_flag(remote_keyboard, LV_OBJ_FLAG_HIDDEN);
+    if (lv_event_get_code(event) == LV_EVENT_READY || lv_event_get_code(event) == LV_EVENT_CANCEL)
+        lv_obj_add_flag(remote_keyboard, LV_OBJ_FLAG_HIDDEN);
 }
-static void remote_focus(lv_event_t *event) { (void)event; lv_obj_remove_flag(remote_keyboard, LV_OBJ_FLAG_HIDDEN); lv_obj_move_foreground(remote_keyboard); }
+static void remote_focus(lv_event_t *event)
+{
+    (void)event;
+    lv_obj_remove_flag(remote_keyboard, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_move_foreground(remote_keyboard);
+}
+
+static bool remote_show_scan(void)
+{
+    char qr[PANEL_REMOTE_QR];
+    if (!panel_remote_pair(qr, sizeof(qr))) return false;
+    remote_qr_until = panel_now_ms() + 300000;
+    lv_obj_add_flag(remote_settings, LV_OBJ_FLAG_HIDDEN);
+    remote_scan = box(remote_page, 0, 0, 720, 720, BG, 0);
+    centered(remote_scan, "Pair phone", 28, body_font(), TEXT);
+    remote_scan_status = centered(remote_scan, "", 570, small_font(), MUTED);
+    action_button(remote_scan, "Close", 230, 618, 260, 68, remote_cancel_scan, 0, CARD, TEXT);
+    remote_code_card = box(remote_scan, 120, 72, 480, 480, 0xFFFFFF, 14);
+    lv_obj_t *code = lv_qrcode_create(remote_code_card);
+    lv_qrcode_set_size(code, px(420));
+    lv_obj_center(code);
+    lv_qrcode_set_dark_color(code, lv_color_black());
+    lv_qrcode_set_light_color(code, lv_color_white());
+    bool ok = lv_qrcode_update(code, qr, strlen(qr)) == LV_RESULT_OK;
+    memset(qr, 0, sizeof(qr));
+    if (!ok) remote_cancel_scan(NULL);
+    return ok;
+}
+
 static void remote_click(lv_event_t *event)
 {
-    unsigned action = (unsigned)(uintptr_t)lv_event_get_user_data(event); bool ok = true;
-    if (action == 0) ok = panel_remote_enable(lv_textarea_get_text(remote_server));
-    else if (action == 1) {
-        char qr[PANEL_REMOTE_QR]; ok = panel_remote_pair(qr,sizeof(qr));
-        lv_obj_add_flag(remote_qr, LV_OBJ_FLAG_HIDDEN);
-        if (ok) ok = lv_qrcode_update(remote_qr, qr, strlen(qr)) == LV_RESULT_OK;
-        if (ok) {
-            remote_qr_until = panel_now_ms() + 300000;
-            lv_obj_remove_flag(remote_qr, LV_OBJ_FLAG_HIDDEN);
-        }
-        memset(qr,0,sizeof(qr));
-    } else if (action == 2) { ok = panel_remote_disable(); lv_obj_add_flag(remote_qr,LV_OBJ_FLAG_HIDDEN); }
-    else if (action >= 3 && action < 6) {
+    unsigned action = (unsigned)(uintptr_t)lv_event_get_user_data(event);
+    bool ok = false;
+    const char *error = "Action unavailable or configuration could not be saved";
+    lv_obj_add_flag(remote_keyboard, LV_OBJ_FLAG_HIDDEN);
+    if (action == 0) {
+        panel_remote_view_t view;
+        panel_remote_view(&view);
+        ok = view.enabled ? panel_remote_disable() : panel_remote_enable(lv_textarea_get_text(remote_server));
+    } else if (action == 1) {
+        if (remote_wait_until || !panel_utc_now_ms()) {
+            remote_wait_until = remote_wait_until ? 0 : panel_now_ms() + 120000;
+            ok = true;
+        } else ok = remote_show_scan();
+    } else if (action >= 3 && action < 6) {
         unsigned phone = action - 3;
-        const char *caption = lv_label_get_text(lv_obj_get_child(remote_action[phone], 0));
-        ok = !strcmp(caption, "Allow") ? panel_remote_approve(phone) : panel_remote_remove(phone);
-        lv_obj_add_flag(remote_qr,LV_OBJ_FLAG_HIDDEN);
+        ok = panel_remote_remove(phone);
     }
-    remote_error_until = ok ? 0 : panel_now_ms() + 4000;
+    remote_error_until = ok ? 0 : panel_now_ms() + 5000;
     remote_refresh(NULL);
-    if (!ok) set_text(remote_status,"Action unavailable or configuration could not be saved");
+    if (!ok) set_text(remote_status, error);
 }
+
 static void open_remote(lv_event_t *event)
 {
-    (void)event; if (remote_page) return;
-    remote_page=box(lv_screen_active(),0,0,720,720,BG,0);
-    lv_obj_add_event_cb(remote_page,remote_deleted,LV_EVENT_DELETE,NULL);
-    label(remote_page,"Remote access",32,22,body_font(),TEXT);back_button(remote_page,remote_close);
-    panel_remote_view_t view;panel_remote_view(&view);
-    remote_server=lv_textarea_create(remote_page);lv_obj_set_pos(remote_server,px(32),px(76));lv_obj_set_size(remote_server,px(656),px(56));
-    lv_textarea_set_one_line(remote_server,true);lv_textarea_set_max_length(remote_server,255);
-    lv_textarea_set_text(remote_server,view.server[0]?view.server:PANEL_REMOTE_SERVER);
-    remote_keyboard=lv_keyboard_create(remote_page);lv_obj_set_pos(remote_keyboard,0,px(430));lv_obj_set_size(remote_keyboard,px(720),px(290));
-    lv_keyboard_set_textarea(remote_keyboard,remote_server);lv_obj_add_flag(remote_keyboard,LV_OBJ_FLAG_HIDDEN);
-    lv_obj_add_event_cb(remote_keyboard,remote_key_ready,LV_EVENT_READY,NULL);lv_obj_add_event_cb(remote_keyboard,remote_key_ready,LV_EVENT_CANCEL,NULL);
-    lv_obj_add_event_cb(remote_server,remote_focus,LV_EVENT_CLICKED,NULL);
-    const char *names[]={"Enable","Pair phone","Disable"};
-    for (unsigned i=0;i<3;++i) action_button(remote_page,names[i],32+i*224,148,208,50,remote_click,i,CARD,TEXT);
-    remote_qr=lv_qrcode_create(remote_page);lv_qrcode_set_size(remote_qr,px(280));lv_obj_set_pos(remote_qr,px(220),px(214));
-    lv_qrcode_set_dark_color(remote_qr,lv_color_black());lv_qrcode_set_light_color(remote_qr,lv_color_white());
-    lv_obj_set_style_border_width(remote_qr,px(8),0);lv_obj_set_style_border_color(remote_qr,lv_color_white(),0);lv_obj_add_flag(remote_qr,LV_OBJ_FLAG_HIDDEN);
-    remote_status=label(remote_page,"",32,508,small_font(),MUTED);lv_obj_set_width(remote_status,px(656));
-    for (unsigned i=0;i<3;++i) {remote_phone[i]=label(remote_page,"",32,554+i*48,small_font(),TEXT);remote_action[i]=action_button(remote_page,"Remove",506,546+i*48,182,42,remote_click,3+i,CARD,TEXT);}
-    remote_timer=lv_timer_create(remote_refresh,500,NULL);remote_refresh(NULL);
+    (void)event;
+    if (remote_page) return;
+    remote_page = box(lv_screen_active(), 0, 0, 720, 720, BG, 0);
+    lv_obj_add_event_cb(remote_page, remote_deleted, LV_EVENT_DELETE, NULL);
+    remote_settings = box(remote_page, 0, 0, 720, 720, BG, 0);
+    label(remote_settings, "Remote access", 32, 22, body_font(), TEXT);
+    back_button(remote_settings, remote_close);
+    lv_obj_t *card = box(remote_settings, 32, 80, 656, 122, CARD, 20);
+    remote_state = label(card, "", 20, 20, body_font(), TEXT);
+    remote_status = label(card, "", 20, 69, small_font(), MUTED);
+    lv_obj_set_width(remote_status, px(616));
+    remote_toggle = action_button(card, "", 448, 12, 188, 54, remote_click, 0, BORDER, TEXT);
+    label(remote_settings, "Relay server", 32, 228, small_font(), MUTED);
+    panel_remote_view_t view;
+    panel_remote_view(&view);
+    remote_server = lv_textarea_create(remote_settings);
+    lv_obj_set_pos(remote_server, px(32), px(256));
+    lv_obj_set_size(remote_server, px(656), px(60));
+    lv_textarea_set_one_line(remote_server, true);
+    lv_textarea_set_max_length(remote_server, 255);
+    lv_textarea_set_text(remote_server, view.server[0] ? view.server : PANEL_REMOTE_SERVER);
+    remote_pair_button = action_button(remote_settings, "Pair phone", 32, 340, 656, 66, remote_click, 1, WATER, BG);
+    for (unsigned i = 0; i < PANEL_REMOTE_PHONES; ++i) {
+        remote_phone[i] = label(remote_settings, "", 32, 462 + i * 82, body_font(), TEXT);
+        lv_obj_set_width(remote_phone[i], px(454));
+        lv_label_set_long_mode(remote_phone[i], LV_LABEL_LONG_SCROLL);
+        remote_action[i] = action_button(remote_settings, "Remove", 506, 442 + i * 82, 182, 62, remote_click, 3 + i, CARD, TEXT);
+    }
+    remote_keyboard = lv_keyboard_create(remote_settings);
+    lv_obj_set_pos(remote_keyboard, 0, px(430));
+    lv_obj_set_size(remote_keyboard, px(720), px(290));
+    lv_keyboard_set_textarea(remote_keyboard, remote_server);
+    lv_obj_add_flag(remote_keyboard, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_event_cb(remote_keyboard, remote_key_ready, LV_EVENT_READY, NULL);
+    lv_obj_add_event_cb(remote_keyboard, remote_key_ready, LV_EVENT_CANCEL, NULL);
+    lv_obj_add_event_cb(remote_server, remote_focus, LV_EVENT_CLICKED, NULL);
+    remote_timer = lv_timer_create(remote_refresh, 500, NULL);
+    remote_refresh(NULL);
+}
+
+// The console holds the same display lock as other external LVGL callers.
+bool panel_gui_remote_pair(bool open)
+{
+    if (!open) {
+        if (remote_page) remote_close(NULL);
+        return true;
+    }
+    open_remote(NULL);
+    remote_refresh(NULL);
+    if (remote_scan || remote_wait_until) return true;
+    if (lv_obj_has_state(remote_pair_button, LV_STATE_DISABLED)) return false;
+    lv_obj_send_event(remote_pair_button, LV_EVENT_CLICKED, NULL);
+    return remote_scan || remote_wait_until;
 }
 #endif
 
@@ -2392,26 +2519,6 @@ static void refresh_details(const panel_hm_snapshot_t *state)
     set_text(detail_values[17], text);
 }
 
-static const char *operating_status(const panel_hm_snapshot_t *state, bool tank, bool known)
-{
-    if (state->status == PANEL_HM_UNAVAILABLE) return "MQTT unavailable";
-    if (state->status == PANEL_HM_OFFLINE) return "Offline";
-    if (state->status == PANEL_HM_STALE) return "Stale data";
-    if (!known) return "Awaiting data";
-    if (state->fault_blocked) return "Heat pump fault";
-    const panel_hm_reading_t *field = state->fields;
-    if (field[PANEL_HM_DEFROST].known && field[PANEL_HM_DEFROST].value == 1) return tank ? "Paused" : "Defrosting";
-    if (field[PANEL_HM_POWER_STATE].known && field[PANEL_HM_POWER_STATE].value == 0) return "Standby";
-    if (!field[PANEL_HM_COMPRESSOR].known || !field[PANEL_HM_VALVE].known ||
-        !field[PANEL_HM_POWER_STATE].known || !field[PANEL_HM_MODE].known) return "Status unknown";
-    if (field[PANEL_HM_COMPRESSOR].value == 0) return "Idle";
-    if (tank) return field[PANEL_HM_VALVE].value == 1 ? "Heating water" : "Ready";
-    if (field[PANEL_HM_VALVE].value == 1) return "Paused";
-    int mode = (int)field[PANEL_HM_MODE].value;
-    if (mode == 3) return "DHW only";
-    return mode == 1 || mode == 5 || mode == 7 || mode == 8 ? "Cooling" : "Heating";
-}
-
 static void refresh(lv_timer_t *timer)
 {
 #ifdef PANEL_RADIO_UI
@@ -2476,9 +2583,7 @@ static void refresh(lv_timer_t *timer)
         panel_hm_reading_t target = room_target;
         if (tank) target = (panel_hm_reading_t){.known = true, .value = command.tank_target};
         format_reading(text, sizeof(text), target, " °C", 1);
-        const char *status = operating_status(&state, tank, tank ? current.known : field[PANEL_HM_POWER_STATE].known);
-        if (tank && (command.tank_pending || command.tank_failed))
-            status = command.tank_pending ? "Setting target..." : "Target unconfirmed";
+        const char *status = panel_card_status(&state, &command, tank);
         if (tank ? tank_target_save_failed : cv_target_save_failed) status = "Cannot save target";
         bool on = tank ? command.tank_on : command.cv_on;
         bool supported = tank || (field[PANEL_HM_MODE].value == 0 || field[PANEL_HM_MODE].value == 3 || field[PANEL_HM_MODE].value == 4);

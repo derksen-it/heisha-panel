@@ -77,7 +77,7 @@ class Phone:
   _,data=self.receive(6,10);assert self.decrypt(data)==b'ready';self.ping()
  def snapshot(self):
   _,data=self.receive(6,5);view=json.loads(self.decrypt(data))
-  assert view['type']=='heisha-panel.cv' and view['version']==1
+  assert view['type']=='heisha-panel.cv'
   assert 'tank_temperature' in view and 'next_schedule_action' in view
   now=time.monotonic()
   if self.last:self.max_gap=max(self.max_gap,now-self.last)
@@ -94,11 +94,11 @@ try:
  else:
   for i in range(1,4):
    subprocess.run(ssh+[f'rm -f ~/Projects/etc/heisha-panel/dummy-pair-{i}.json'],check=True,capture_output=True)
-   command('remote pair');time.sleep(.4);config=read_qr(i)
+   command('remote export');time.sleep(.4);config=read_qr(i)
    private=(c.c_ubyte*32)();public=(c.c_ubyte*32)();assert lib.hn_keypair(private,public)==0
    config['private']=bytes(private).hex()
    phone=Phone(config,True);phones.append(phone)
-   time.sleep(.5);command('remote approve '+str(i));phone.ready()
+   phone.ready()
    print('Dummy phone',i,'paired and authenticated',flush=True)
   saved=[{k:p.config[k] for k in ['server','channel','key','private']} for p in phones]
   folder=Path.home()/'Projects/etc/heisha-panel';folder.mkdir(parents=True,exist_ok=True)

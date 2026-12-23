@@ -16,6 +16,10 @@ list(APPEND heisha_sources "${heisha_main}/relay/heisha_noise.c" "${heisha_main}
     "${heisha_main}/relay/panel_remote_esp.c" "${heisha_main}/relay/panel_relay_snapshot.c")
 list(APPEND heisha_requires esp_websocket_client noise-c)
 set(heisha_embedded "")
+if(IDF_TARGET STREQUAL "esp32s3")
+    list(APPEND heisha_sources "${heisha_main}/panel_display_diag.c")
+    list(APPEND heisha_requires esp_lcd esp_driver_dma)
+endif()
 
 if(IDF_TARGET STREQUAL "esp32p4" OR IDF_TARGET STREQUAL "esp32s3")
     list(APPEND heisha_sources "${heisha_main}/panel_ota.c" "${heisha_main}/ota_upload.c" "${heisha_main}/panel_history.c" "${heisha_main}/panel_memory.c" "${heisha_main}/panel_screenshot.c")
@@ -31,6 +35,15 @@ idf_component_register(
     PRIV_REQUIRES ${heisha_requires}
     EMBED_TXTFILES ${heisha_embedded}
 )
+
+if(IDF_TARGET STREQUAL "esp32s3")
+    # Only the RGB driver calls through this shim. Other DMA users are unrelated.
+    idf_component_get_property(lcd_lib esp_lcd COMPONENT_LIB)
+    idf_component_get_property(lcd_dir esp_lcd COMPONENT_DIR)
+    set_property(SOURCE "${lcd_dir}/rgb/esp_lcd_panel_rgb.c" TARGET_DIRECTORY ${lcd_lib}
+        APPEND PROPERTY COMPILE_DEFINITIONS gdma_reset=panel_display_dma_reset)
+    target_link_options(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=esp_lcd_rgb_panel_register_event_callbacks")
+endif()
 
 # Both board Kconfig files include this shared file via rsource. Track it
 # explicitly so incremental builds regenerate sdkconfig after shared edits.

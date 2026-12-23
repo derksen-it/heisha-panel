@@ -65,7 +65,23 @@ static struct {
     int desired;
     uint64_t mqtt_generation, edited_ms;
 } curve_edit;
-static bool tank_failed;
+// Display state only. The retry policy remains independent of late feedback.
+static struct {
+    bool active;
+    int target;
+    uint64_t revision, goal_revision;
+} tank_warning;
+
+static void mark_tank_unconfirmed(void)
+{
+    if (request.action != PANEL_CV_TANK_TARGET) return;
+    tank_warning.active = true;
+    tank_warning.target = request.value;
+    tank_warning.goal_revision = request.goal_revision;
+    bool matches;
+    tank_warning.revision = request.phase == CV_WAITING ? request.revision :
+        panel_heishamon_mqtt_revision(PANEL_HM_TANK_TARGET, request.value, &matches);
+}
 #ifndef CURVE_MINUTE_MS
 #define CURVE_MINUTE_MS 60000ULL
 #endif
@@ -167,6 +183,7 @@ static void apply_tank_control(bool enabled)
         if (request.phase != CV_IDLE && request.owned && request.action == PANEL_CV_TANK_TARGET) panel_master_cancel_cv();
         tank_control.initialized = tank_control.heating = false;
         failed_tank.known = false;
+        tank_warning.active = false;
         if (request.phase != CV_IDLE && request.owned && request.action == PANEL_CV_TANK_TARGET) request.phase = CV_IDLE;
         if (!enabled) restore_goal = true;
     }
@@ -305,7 +322,7 @@ static bool queue_request(panel_cv_action_t action, int value, const panel_hm_sn
     if (action == PANEL_CV_HEATING && !(function_change.active && function_change.tank) && !master.master) return false;
     if (owned && !master.master) return false;
     if (request.phase != CV_IDLE) return false;
-    if (action == PANEL_CV_TANK_TARGET && !owned) tank_failed = false;
+    if (action == PANEL_CV_TANK_TARGET) tank_warning.active = false;
     if (!force_publish && view->fields[field].value == value) {
         snprintf(request.message, sizeof(request.message), "Already set; no command sent");
         return true;
@@ -578,7 +595,16 @@ void panel_control_snapshot(panel_cv_command_snapshot_t *snapshot)
     int pending_goal; uint64_t pending_version;
     snapshot->tank_pending = (request.phase != CV_IDLE && request.action == PANEL_CV_TANK_TARGET) ||
         (!tank_control_enabled && panel_tank_goal_publication(&pending_goal, &pending_version));
-    snapshot->tank_failed = tank_failed;
+    snapshot->tank_failed = tank_warning.active;
+    // Report only work that is actually queued or waiting for feedback.
+    // A purely local room setpoint has no pump acknowledgement.
+    bool active = request.phase != CV_IDLE;
+    bool tank_action = active && (request.tank_function || request.action == PANEL_CV_FORCE_DHW);
+    snapshot->cv_target_pending = (active && request.action == PANEL_CV_THERMOSTAT) ||
+        view.room_target_pending;
+    snapshot->tank_setting_pending = tank_action || (function_change.active && function_change.tank);
+    snapshot->cv_setting_pending = curve_edit.pending || (function_change.active && !function_change.tank) ||
+        (active && !tank_action && request.action != PANEL_CV_TANK_TARGET && request.action != PANEL_CV_THERMOSTAT);
     panel_tank_goal_t goal; panel_tank_goal_snapshot(&goal);
     snapshot->functions_known = view.fields[PANEL_HM_MODE].known && view.fields[PANEL_HM_POWER_STATE].known;
     snapshot->cv_on = snapshot->functions_known && view.fields[PANEL_HM_POWER_STATE].value == 1 &&
@@ -603,7 +629,7 @@ void panel_control_broker_stopped(void)
     memset(&cold, 0, sizeof(cold));
     discard_powerful_edit();
     memset(&curve_edit, 0, sizeof(curve_edit));
-    tank_failed = false;
+    tank_warning.active = false;
     function_change.active = false;
     if (request.phase != CV_IDLE) {
         snprintf(request.message, sizeof(request.message), "Request cancelled; broker stopped");
@@ -922,6 +948,12 @@ bool panel_control_validate_zone_request(const panel_hm_snapshot_t *view, int va
 static void prepare_goal_change(void)
 {
     panel_tank_goal_t goal; panel_tank_goal_snapshot(&goal);
+    if (tank_warning.active) {
+        bool matches;
+        uint64_t feedback = panel_heishamon_mqtt_revision(PANEL_HM_TANK_TARGET, tank_warning.target, &matches);
+        if (goal.revision != tank_warning.goal_revision || (matches && feedback > tank_warning.revision))
+            tank_warning.active = false;
+    }
     if (goal.revision != observed_goal_revision) {
         observed_goal_revision = goal.revision;
         goal_edited_ms = panel_now_ms();
@@ -1260,7 +1292,7 @@ void panel_control_broker_tick(void)
     if (cancel_reason || panel_now_ms() >= request.deadline) {
         if (!cancel_reason) remember_tank_failure();
         else if (request.owned && request.action == PANEL_CV_TANK_TARGET) tank_control.attempted = false;
-        if (request.action == PANEL_CV_TANK_TARGET) tank_failed = true;
+        mark_tank_unconfirmed();
         if (request.owned) panel_master_cancel_cv();
         if (request.function_command) function_change.active = false;
         request.phase = CV_IDLE;
@@ -1276,7 +1308,6 @@ void panel_control_broker_tick(void)
             if (request.owned) panel_master_cancel_cv();
             if (request.cycle_action != CYCLE_NONE) cycle.attempted = CYCLE_NONE;
             if (request.owned && request.action == PANEL_CV_TANK_TARGET) failed_tank.known = false;
-            if (request.action == PANEL_CV_TANK_TARGET) tank_failed = false;
             if (request.function_command) {
                 function_change.source_mode = (int)view.fields[PANEL_HM_MODE].value;
                 function_change.source_power = (int)view.fields[PANEL_HM_POWER_STATE].value;
@@ -1299,7 +1330,7 @@ void panel_control_broker_tick(void)
             remember_tank_failure();
             if (request.function_command) function_change.active = false;
             request.phase = CV_IDLE;
-            if (request.action == PANEL_CV_TANK_TARGET) tank_failed = true;
+            mark_tank_unconfirmed();
             snprintf(request.message, sizeof(request.message), "Request unconfirmed; check pump status");
         }
     }

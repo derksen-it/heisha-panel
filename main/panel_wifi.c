@@ -161,8 +161,15 @@ static void start_sntp(void)
 {
     // The S3 event handler and the retry worker must never initialize twice.
     if (atomic_exchange(&sntp_started, true)) return;
+#if CONFIG_IDF_TARGET_ESP32P4 && CONFIG_LWIP_SNTP_MAX_SERVERS >= 3
+    // Try Cloudflare and Google by address even when DNS is unavailable.
+    static const char server[] = "162.159.200.1";
+    esp_sntp_config_t config = ESP_NETIF_SNTP_DEFAULT_CONFIG_MULTIPLE(
+        3, ESP_SNTP_SERVER_LIST(server, "216.239.35.0", "pool.ntp.org"));
+#else
     static const char server[] = "pool.ntp.org";
     esp_sntp_config_t config = ESP_NETIF_SNTP_DEFAULT_CONFIG(server);
+#endif
     config.sync_cb = synchronized_time;
     ESP_LOGI(TAG, "Starting SNTP client for %s", server);
     esp_err_t result = esp_netif_sntp_init(&config);

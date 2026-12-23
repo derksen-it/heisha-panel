@@ -1044,7 +1044,15 @@ int main(int argc, char **argv) {
         now_ms+=399; tick(); assert(sends==1); now_ms++; tick(); expect(1,"SetDHWTemp",57); return 0;
     }
     tick(); expect(0,"SetDHWTemp",47);
-    if (!strcmp(scenario,"timeout")) { now_ms+=15001; tick(); tick(); assert(sends==1); return 0; }
+    if (!strcmp(scenario,"timeout")) {
+        now_ms+=15001; tick(); tick();
+        assert(sends==1 && state().tank_failed && !state().tank_pending);
+        feedback("DHW_Target_Temp","48"); tick();
+        assert(sends==1 && state().tank_failed);
+        feedback("DHW_Target_Temp","47"); tick();
+        assert(sends==1 && !state().tank_failed);
+        return 0;
+    }
     if (!strcmp(scenario,"handover")) { panel_master_test_allowed=false; panel_master_test_generation+=2; tick(); assert(sends==1); return 0; }
     if (!strcmp(scenario,"offline")) { panel_heishamon_transport_lost(); tick(); assert(sends==1); return 0; }
     confirm(); tick(); assert(sends==1);

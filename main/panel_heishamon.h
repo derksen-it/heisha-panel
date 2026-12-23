@@ -91,6 +91,7 @@ typedef struct {
     panel_hm_power_source_t power_source;
     panel_hm_reading_t delta_t, curve_correction;
     bool error_known, error_replay, fault_blocked, live_mqtt_feedback;
+    bool room_target_pending;
     uint64_t sterilization_revision;
     uint64_t fault_id, fault_since_utc;
     char error[12];
