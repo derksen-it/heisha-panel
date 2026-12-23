@@ -145,7 +145,7 @@ async function loadLive(){
 }
 const graphs=[
  ['COP',[16,'Instant',''],[26,'Rolling 60 min','']],
- ['Room temperature',[17,'Room','°C'],[18,'Target','°C',true]],
+ ['Room temperature',[17,'Room','°C'],[18,'Target','°C',true],[29,'Internal thermostat','°C']],
  ['Water temperature',[0,'Flow','°C'],[1,'Return','°C'],[6,'Zone 1 target','°C',true]],
  ['Hot water',[2,'Tank','°C'],[3,'Panel target','°C',true]],
  ['Outdoor temperature',[4,'Outdoor','°C']],
@@ -242,6 +242,14 @@ function decode(data,destination=rows){
         (pressure>>12)===15?null:pressure>>12);
     }else values.push(null,null,null,null,null,null,null,null);
     values[25]=values[0]==null||values[1]==null?null:+(values[0]-values[1]).toFixed(2);
+    // Word 5 can also carry the internal thermostat measurement (TOP33).
+    const zone=word(5);
+    values[29]=null;
+    if(zone!==65535 && (zone&0x8000)){
+      const request=(zone>>10)&31, measured=zone&1023;
+      values[5]=request>=10 && request<=30?request:null;
+      values[29]=measured<=700?(measured-200)/10:null;
+    }
     // TOP27 changes units with the heating mode. Never join a shift to a setpoint.
     const isShift=values[15]===0 && values[5]!=null && Math.abs(values[5])<=5;
     values[27]=isShift?values[5]:null;
@@ -353,7 +361,7 @@ function graphValue(t,i){
   const row=rows.get(t), value=row?.[i];
   if(value!=null)return value;
   // A recorded minute can intentionally have no COP or use a different unit.
-  if(row && (i===16 || i===26 || i===27 || i===28))return null;
+  if(row && (i===16 || i===26 || i===27 || i===28 || i===29))return null;
   const previous=rows.get(t-1)?.[i];
   // The next minute can be outside the zoom, where rolling COP is not computed.
   const next=rows.get(t+1);
@@ -435,8 +443,8 @@ function create([title,...series]){
     canvas.width=w*dpr;canvas.height=h*dpr;
     const ctx=canvas.getContext('2d');ctx.scale(dpr,dpr);ctx.font='11px system-ui';
     const [a,b]=zoom||[start,end];
-    if(lines[0].i===27){
-      for(const line of lines){
+    for(const line of lines){
+      if(lines[0].i===27 || line.i===29){
         line.button.hidden=true;
         for(let t=a;t<b;t++){
           if(graphValue(t,line.i)!=null){line.button.hidden=false;break}

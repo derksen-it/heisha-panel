@@ -23,6 +23,8 @@ static unsigned erases, writes, utc;
 static bool online = true;
 static bool valid_cop;
 static int heating_mode = -1;
+static int sensor;
+static panel_hm_reading_t controller, request = {true, -5, 0};
 #define panel_utc_now_ms() ((uint64_t)utc * 60000)
 #define esp_partition_find_first(...) (&partition)
 static int esp_partition_read(const esp_partition_t *p, size_t addr, void *data, size_t len)
@@ -59,7 +61,9 @@ void panel_heishamon_snapshot(uint64_t ms, panel_hm_snapshot_t *s)
 {
     *s = (panel_hm_snapshot_t){.status = online ? PANEL_HM_LIVE : PANEL_HM_OFFLINE};
     s->fields[PANEL_HM_FLOW_TEMP] = (panel_hm_reading_t){true, 32.25, ms};
-    s->fields[PANEL_HM_ZONE_REQUEST] = (panel_hm_reading_t){true, -5, ms};
+    s->fields[PANEL_HM_ZONE_REQUEST] = request;
+    s->fields[PANEL_HM_CONTROLLER_TEMP] = controller;
+    s->fields[PANEL_HM_ZONE_SENSOR] = (panel_hm_reading_t){true, sensor, ms};
     s->fields[PANEL_HM_PUMP_SPEED] = (panel_hm_reading_t){true, 1950, ms};
     s->fields[PANEL_HM_TANK_TARGET] = (panel_hm_reading_t){true, 40, ms};
     s->cop_known = valid_cop;
@@ -172,6 +176,19 @@ int main(void)
     assert(panel_live_get(&live) == ESP_OK && !live.count && !writes && !erases);
     online = true;
     record_t row = {.minute = 30000000};
+    controller = (panel_hm_reading_t){true, 21.3f, 0};
+    assert(sample(&row, 1000) && row.values[5] == 9500);
+    sensor = 2;
+    request.value = 23;
+    assert(sample(&row, 1000) && row.values[5] == (0x8000 | (23 << 10) | 413));
+    request.known = false;
+    assert(sample(&row, 1000) && row.values[5] == (0x8000 | (31 << 10) | 413));
+    controller.known = false;
+    assert(sample(&row, 1000) && row.values[5] == UINT16_MAX);
+    request = (panel_hm_reading_t){true, 15, 0};
+    assert(sample(&row, 1000) && row.values[5] == 11500);
+    sensor = 0;
+    request.value = -5;
     target.value = 52;
     assert(sample(&row, 1000) && row.values[3] == 0xffcc);
     target.value = 48;

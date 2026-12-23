@@ -42,7 +42,8 @@ void panel_room_control_input(panel_room_control_input_t *input) {
 }
 static int reported_power = 1;
 static bool defrost, reject_switch, cancel_during_check;
-bool panel_control_validate_curve_shift(const panel_hm_snapshot_t *view, int value) {
+bool panel_control_validate_zone_request(const panel_hm_snapshot_t *view, int value) {
+    if (value == 25) return view->fields[PANEL_HM_ZONE_SENSOR].value == 2;
     assert(value >= -5 && value <= 5);
     return view->curve_correction.known && !reject_curve;
 }
@@ -240,14 +241,20 @@ int main(int argc, char **argv) {
     reported_power = 0;
     panel_master_tick("fixture", 1883); assert(sends == 3); // External power change cancels pending command.
     assert(commands_sent == previous_commands);
-    expected_command = "pump/commands/SetZ1HeatRequestTemperature"; expected_payload = "23";
+    expected_command = "pump/commands/SetZ1HeatRequestTemperature"; expected_payload = "25";
     reported_power = 1;
-    assert(!panel_master_queue_cv(expected_command, "23", now_ms+15000, session));
+    assert(!panel_master_queue_cv(expected_command, "25", now_ms+15000, session));
     sensor = 2;
-    assert(!panel_master_queue_cv(expected_command, "19", now_ms+15000, session));
+    assert(!panel_master_queue_cv(expected_command, "17", now_ms+15000, session));
     assert(!panel_master_queue_cv(expected_command, "23.5", now_ms+15000, session));
-    assert(!panel_master_queue_cv(expected_command, "23", now_ms+15000, session));
-    sensor = 0; reported_mode = 4;
+    assert(panel_master_queue_cv(expected_command, "25", now_ms+15000, session));
+    measured = 20.6f;
+    panel_master_tick("fixture", 1883); assert(sends == 3);
+    measured = 20.4f;
+    assert(panel_master_queue_cv(expected_command, "25", now_ms+15000, session));
+    sensor = 0;
+    panel_master_tick("fixture", 1883); assert(sends == 3);
+    reported_mode = 4;
     curve_auto = true;
     assert(!panel_master_queue_cv(expected_command, "5", now_ms+15000, session));
     correction = 4; expected_payload = "5";

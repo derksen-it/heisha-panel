@@ -1265,7 +1265,7 @@ class ServiceTests(unittest.TestCase):
         time.sleep(.2)
         self.assertTrue(commands.empty())
 
-    def test_internal_thermostat_never_receives_room_commands(self):
+    def test_internal_thermostat_requires_live_feedback(self):
         external = self.start_broker()
         observer, commands = self.connect(external)
         for topic, value in (("Z1_Sensor_Settings", "2"), ("Z1_Heat_Request_Temp", "20"),
@@ -1278,9 +1278,23 @@ class ServiceTests(unittest.TestCase):
         service = self.start_service()
         self.until(lambda: self.command(service)["master"])
         self.assertTrue(self.command(service, "curve_auto 1")["ok"])
-        for temperature in ("19", "20.5", "22"):
+        observer.publish(sensor, "19", qos=1).wait_for_publish(3)
+        self.until(lambda: self.command(service)["room"] == 19)
+        with self.assertRaises(queue.Empty):
+            commands.get(timeout=2.2)
+        self.feedback(observer, "main/Z1_Heat_Request_Temp", "20")
+        with self.assertRaises(queue.Empty):
+            commands.get(timeout=.5)  # No TOP33 yet.
+        self.feedback(observer, "main/Room_Thermostat_Temp", "21")
+        for temperature, expected in (("19", "23"), ("20.5", None), ("22", "19")):
             observer.publish(sensor, temperature, qos=1).wait_for_publish(3)
             self.until(lambda: self.command(service)["room"] == float(temperature))
+            if expected:
+                message = commands.get(timeout=4)
+                self.assertEqual((message.topic, message.payload, message.retain),
+                                 ("service_test/commands/SetZ1HeatRequestTemperature", expected.encode(), False))
+                self.feedback(observer, "main/Z1_Heat_Request_Temp", expected)
+                self.until(lambda: not self.command(service)["busy"])
             with self.assertRaises(queue.Empty):
                 commands.get(timeout=.3)
 

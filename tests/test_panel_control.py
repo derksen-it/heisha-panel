@@ -417,10 +417,82 @@ class ControlTest(unittest.TestCase):
         time.sleep(.15)
         self.assertTrue(self.messages.empty())
 
-    def test_no_automatic_thermostat_setpoints(self):
+    def confirm_room_setting(self, expected):
+        message = self.messages.get(timeout=3)
+        self.assertEqual((message.topic, message.payload, message.qos, message.retain),
+                         ("panel_test/commands/SetZ1HeatRequestTemperature", str(expected).encode(), 0, False))
+        self.feedback("Z1_Heat_Request_Temp", str(expected))
+        self.wait(lambda state: not state["busy"])
+
+    def test_internal_thermostat_with_powerful(self):
+        self.enable_room_control()
+        self.feedback("Room_Thermostat_Temp", "21")
+        self.feedback("Z1_Sensor_Settings", "2")
+        self.feedback("Z1_Heat_Request_Temp", "20")
+        self.assert_no_commands()
+        self.command("target 215")
+        self.confirm_powerful()
+        self.confirm_room_setting(23)
+        self.room_temperature("21.29")
+        self.assert_no_commands()
+        self.room_temperature("21.3")
+        message = self.messages.get(timeout=3)
+        self.assertEqual((message.topic, message.payload), ("panel_test/commands/SetPowerfulMode", b"0"))
+        self.feedback("Powerful_Mode_Time", "0")
+        self.wait(lambda state: not state["busy"])
+        self.room_temperature("21.5")
+        self.assert_no_commands()
+        self.room_temperature("21.51")
+        self.confirm_room_setting(19)
+        self.room_temperature("21.49")
+        self.confirm_room_setting(23)
+
+    def test_internal_thermostat_missing_confirmation_does_not_delay_powerful_stop(self):
+        self.enable_room_control()
+        self.room_temperature("19.5")
+        self.feedback("Room_Thermostat_Temp", "21")
+        self.feedback("Z1_Sensor_Settings", "2")
+        self.feedback("Powerful_Mode_Time", "3")
+        self.feedback("Z1_Heat_Request_Temp", "20")
+        self.assertEqual(self.messages.get(timeout=3).payload, b"23")
+        self.room_temperature("19.8")
+        stop = self.messages.get(timeout=3)
+        self.assertEqual((stop.topic, stop.payload), ("panel_test/commands/SetPowerfulMode", b"0"))
+
+    def test_internal_thermostat_guards(self):
+        self.enable_room_control()
+        self.room_temperature("19")
+        self.feedback("Room_Thermostat_Temp", "21")
+        self.feedback("Z1_Sensor_Settings", "2")
+        self.assert_no_commands()  # TOP27 still contains a water offset.
+        self.command("master 0")
+        self.feedback("Z1_Heat_Request_Temp", "20")
+        self.assert_no_commands()
+        self.feedback("Defrosting_State", "1")
+        self.command("master 1")
+        self.assert_no_commands()
+        self.feedback("Error", "H76")
+        self.feedback("Defrosting_State", "0")
+        self.assert_no_commands()
+        self.feedback("Heatpump_State", "0")
+        self.feedback("Error", "No error")
+        self.assert_no_commands()
+        self.feedback("Heatpump_State", "1")
+        self.confirm_room_setting(23)
+        self.room_temperature("18")
+        self.assert_no_commands()
+        self.feedback("Room_Thermostat_Temp", "29")
+        self.confirm_room_setting(30)
+        self.room_temperature("21")
+        self.confirm_room_setting(27)
+        self.feedback("Room_Thermostat_Temp", "11")
+        self.confirm_room_setting(10)
+        self.assertFalse(self.command("request 9 23")["ok"])
+
+    def test_no_automatic_setpoints_for_other_sensors(self):
         self.enable_room_control()
         self.feedback("Z1_Heat_Request_Temp", "19")
-        for sensor in ("2", "1", "3", "bad"):
+        for sensor in ("1", "3", "bad"):
             self.feedback("Z1_Sensor_Settings", sensor)
             for value in ("19.5", "20", "20.5"):
                 self.room_temperature(value)

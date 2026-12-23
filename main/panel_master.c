@@ -245,7 +245,11 @@ bool panel_master_queue_cv(const char *topic, const char *payload,
             target = payload[0] - '0';
         else if (payload[0] == '-' && payload[1] >= '1' && payload[1] <= '5' && !payload[2])
             target = -(payload[1] - '0');
-        else return false;
+        else if (strlen(payload) == 2 && payload[0] >= '1' && payload[0] <= '3' &&
+                 payload[1] >= '0' && payload[1] <= '9') {
+            target = (payload[0] - '0') * 10 + payload[1] - '0';
+            if (!panel_room_setpoint_valid(target)) return false;
+        } else return false;
     } else if (tank) {
         if (strlen(payload) != 2 || payload[0] < '0' || payload[0] > '9' ||
             payload[1] < '0' || payload[1] > '9') return false;
@@ -261,7 +265,7 @@ bool panel_master_queue_cv(const char *topic, const char *payload,
     panel_room_control_input_t input;
     if (zone) {
         panel_room_control_input(&input);
-        if (!panel_curve_candidate(&model, &input, target)) return false;
+        if (!panel_zone_candidate(&model, &input, target)) return false;
     }
     uint64_t edit = 0;
     bool stop = powerful && payload[0] == '0';
@@ -388,11 +392,11 @@ void panel_master_tick(const char *host, int port)
             model.fields[PANEL_HM_MODE].known && model.fields[PANEL_HM_MODE].value == source_mode &&
             (sends_tank ? panel_tank_write_allowed(&model) : zone_sensor(&model) == source_sensor) &&
             (!sends_zone || (input.configuration_revision == configuration &&
-                panel_curve_candidate(&model, &input, zone_target))) &&
+                panel_zone_candidate(&model, &input, zone_target))) &&
             ((!edit && !stop) || powerful_current(&model, stop, &edit)) &&
             (!source_power_known || (model.fields[PANEL_HM_POWER_STATE].known && model.fields[PANEL_HM_POWER_STATE].value == source_power)) &&
             (!sends_switch || panel_control_validate_cv_switch(&model));
-        if (sends_zone && !panel_control_validate_curve_shift(&model, zone_target)) return;
+        if (sends_zone && !panel_control_validate_zone_request(&model, zone_target)) return;
         if (!valid) return;
         /* The control check may wait for the broker worker. Check cancellation
          * and ownership after it, without holding the master lock across I/O. */

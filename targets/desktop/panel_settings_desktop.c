@@ -88,7 +88,7 @@ static bool storage_load(char *host, size_t capacity, const char *key, const cha
     strcat(path, suffix);
     FILE *file = fopen(path, "r");
     if (!file) return errno == ENOENT;
-    char buffer[PANEL_SCHEDULE_SIZE + 64];
+    char buffer[1536 + 64]; /* Includes the largest private relay profile and header. */
     size_t length = fread(buffer, 1, sizeof(buffer) - 1, file);
     char header[64];
     snprintf(header, sizeof(header), "heisha-settings-v1\n%s=", key);
@@ -248,3 +248,7 @@ int panel_settings_http_get(const char *host, const char *path, char *body, size
 #endif
     return (int)status;
 }
+
+/* Private remote access identities are local-only and never MQTT preferences. */
+bool panel_settings_relay_load(char *value, size_t capacity) { return storage_load(value, capacity, "relay", ".remote"); }
+bool panel_settings_relay_save(const char *value) { return storage_save(value, "relay", ".remote"); }

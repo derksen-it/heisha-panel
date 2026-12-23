@@ -2,6 +2,7 @@
 // this ring and never mounted as a filesystem. Only the supervisor writes.
 #include "panel_history.h"
 #include "panel_control.h"
+#include "panel_room.h"
 #include "panel_time.h"
 #include "esp_partition.h"
 #include "esp_rom_crc.h"
@@ -111,6 +112,14 @@ static bool sample(record_t *row, uint64_t now)
     v[3] = UINT16_MAX; // Include the panel target only alongside live measurements.
     v[4] = encode(f[PANEL_HM_OUTDOOR_TEMP], 100, 10000);
     v[5] = encode(f[PANEL_HM_ZONE_REQUEST], 100, 10000);
+    // Legacy TOP27 uses 9500..18000 or 0xffff. In internal thermostat
+    // mode pack its whole-degree request and TOP33 into the same word.
+    if (panel_internal_thermostat(&view) && f[PANEL_HM_CONTROLLER_TEMP].known) {
+        unsigned request = encode(f[PANEL_HM_ZONE_REQUEST], 1, 0);
+        if (!panel_room_setpoint_valid(request)) request = 31;
+        unsigned measured = encode(f[PANEL_HM_CONTROLLER_TEMP], 10, 200);
+        if (measured <= 700) v[5] = 0x8000 | (request << 10) | measured;
+    }
     v[6] = encode(f[PANEL_HM_ZONE_TARGET], 100, 10000);
     v[7] = encode(f[PANEL_HM_FLOW_RATE], 100, 0);
     v[8] = encode(f[PANEL_HM_PUMP_SPEED], 1, 0);

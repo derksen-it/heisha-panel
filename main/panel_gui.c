@@ -1922,6 +1922,90 @@ static void setup_finish(lv_event_t *event)
 }
 #endif
 
+#if defined(ESP_PLATFORM) || defined(PANEL_DESKTOP)
+#include "panel_remote.h"
+static lv_obj_t *remote_page, *remote_qr, *remote_server, *remote_status, *remote_phone[3], *remote_action[3], *remote_keyboard;
+static lv_timer_t *remote_timer;
+static uint64_t remote_qr_until, remote_error_until;
+static void remote_refresh(lv_timer_t *timer)
+{
+    (void)timer;
+    if (!remote_page) return;
+    panel_remote_view_t view; panel_remote_view(&view);
+    char text[96];
+    snprintf(text, sizeof(text), "%s  |  %u/3 phones online", !view.enabled ? "Disabled" : !view.active ? "Ready to pair" : view.connected ? "Relay connected" : "Connecting", view.sessions);
+    if (panel_now_ms() >= remote_error_until) set_text(remote_status, text);
+    if (remote_qr_until && (!view.active || panel_now_ms() >= remote_qr_until)) { lv_obj_add_flag(remote_qr, LV_OBJ_FLAG_HIDDEN); remote_qr_until = 0; }
+    for (unsigned i = 0; i < 3; ++i) {
+        if (view.pending[i]) lv_obj_add_flag(remote_qr, LV_OBJ_FLAG_HIDDEN);
+        snprintf(text, sizeof(text), "Phone %u: %s", i+1, view.pending[i] ? "Allow this phone?" : view.paired[i] ? "Paired" : "Not paired");
+        set_text(remote_phone[i], text);
+        lv_label_set_text(lv_obj_get_child(remote_action[i],0), view.pending[i] ? "Allow" : "Remove");
+        if (view.pending[i] || view.paired[i]) lv_obj_remove_state(remote_action[i], LV_STATE_DISABLED);
+        else lv_obj_add_state(remote_action[i], LV_STATE_DISABLED);
+    }
+}
+static void remote_deleted(lv_event_t *event)
+{
+    if (lv_event_get_target(event) != remote_page) return;
+    if (remote_timer) lv_timer_delete(remote_timer);
+    remote_timer = NULL; remote_page = NULL; remote_qr_until = remote_error_until = 0;
+}
+static void remote_close(lv_event_t *event) { (void)event; if (remote_page) lv_obj_delete(remote_page); }
+static void remote_key_ready(lv_event_t *event)
+{
+    if (lv_event_get_code(event) == LV_EVENT_READY || lv_event_get_code(event) == LV_EVENT_CANCEL) lv_obj_add_flag(remote_keyboard, LV_OBJ_FLAG_HIDDEN);
+}
+static void remote_focus(lv_event_t *event) { (void)event; lv_obj_remove_flag(remote_keyboard, LV_OBJ_FLAG_HIDDEN); lv_obj_move_foreground(remote_keyboard); }
+static void remote_click(lv_event_t *event)
+{
+    unsigned action = (unsigned)(uintptr_t)lv_event_get_user_data(event); bool ok = true;
+    if (action == 0) ok = panel_remote_enable(lv_textarea_get_text(remote_server));
+    else if (action == 1) {
+        char qr[PANEL_REMOTE_QR]; ok = panel_remote_pair(qr,sizeof(qr));
+        lv_obj_add_flag(remote_qr, LV_OBJ_FLAG_HIDDEN);
+        if (ok) ok = lv_qrcode_update(remote_qr, qr, strlen(qr)) == LV_RESULT_OK;
+        if (ok) {
+            remote_qr_until = panel_now_ms() + 300000;
+            lv_obj_remove_flag(remote_qr, LV_OBJ_FLAG_HIDDEN);
+        }
+        memset(qr,0,sizeof(qr));
+    } else if (action == 2) { ok = panel_remote_disable(); lv_obj_add_flag(remote_qr,LV_OBJ_FLAG_HIDDEN); }
+    else if (action >= 3 && action < 6) {
+        unsigned phone = action - 3;
+        const char *caption = lv_label_get_text(lv_obj_get_child(remote_action[phone], 0));
+        ok = !strcmp(caption, "Allow") ? panel_remote_approve(phone) : panel_remote_remove(phone);
+        lv_obj_add_flag(remote_qr,LV_OBJ_FLAG_HIDDEN);
+    }
+    remote_error_until = ok ? 0 : panel_now_ms() + 4000;
+    remote_refresh(NULL);
+    if (!ok) set_text(remote_status,"Action unavailable or configuration could not be saved");
+}
+static void open_remote(lv_event_t *event)
+{
+    (void)event; if (remote_page) return;
+    remote_page=box(lv_screen_active(),0,0,720,720,BG,0);
+    lv_obj_add_event_cb(remote_page,remote_deleted,LV_EVENT_DELETE,NULL);
+    label(remote_page,"Remote access",32,22,body_font(),TEXT);back_button(remote_page,remote_close);
+    panel_remote_view_t view;panel_remote_view(&view);
+    remote_server=lv_textarea_create(remote_page);lv_obj_set_pos(remote_server,px(32),px(76));lv_obj_set_size(remote_server,px(656),px(56));
+    lv_textarea_set_one_line(remote_server,true);lv_textarea_set_max_length(remote_server,255);
+    lv_textarea_set_text(remote_server,view.server[0]?view.server:PANEL_REMOTE_SERVER);
+    remote_keyboard=lv_keyboard_create(remote_page);lv_obj_set_pos(remote_keyboard,0,px(430));lv_obj_set_size(remote_keyboard,px(720),px(290));
+    lv_keyboard_set_textarea(remote_keyboard,remote_server);lv_obj_add_flag(remote_keyboard,LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_event_cb(remote_keyboard,remote_key_ready,LV_EVENT_READY,NULL);lv_obj_add_event_cb(remote_keyboard,remote_key_ready,LV_EVENT_CANCEL,NULL);
+    lv_obj_add_event_cb(remote_server,remote_focus,LV_EVENT_CLICKED,NULL);
+    const char *names[]={"Enable","Pair phone","Disable"};
+    for (unsigned i=0;i<3;++i) action_button(remote_page,names[i],32+i*224,148,208,50,remote_click,i,CARD,TEXT);
+    remote_qr=lv_qrcode_create(remote_page);lv_qrcode_set_size(remote_qr,px(280));lv_obj_set_pos(remote_qr,px(220),px(214));
+    lv_qrcode_set_dark_color(remote_qr,lv_color_black());lv_qrcode_set_light_color(remote_qr,lv_color_white());
+    lv_obj_set_style_border_width(remote_qr,px(8),0);lv_obj_set_style_border_color(remote_qr,lv_color_white(),0);lv_obj_add_flag(remote_qr,LV_OBJ_FLAG_HIDDEN);
+    remote_status=label(remote_page,"",32,508,small_font(),MUTED);lv_obj_set_width(remote_status,px(656));
+    for (unsigned i=0;i<3;++i) {remote_phone[i]=label(remote_page,"",32,554+i*48,small_font(),TEXT);remote_action[i]=action_button(remote_page,"Remove",506,546+i*48,182,42,remote_click,3+i,CARD,TEXT);}
+    remote_timer=lv_timer_create(remote_refresh,500,NULL);remote_refresh(NULL);
+}
+#endif
+
 static void open_settings(lv_event_t *event)
 {
     (void)event;
@@ -2015,8 +2099,15 @@ static void open_settings(lv_event_t *event)
             if (lv_group_get_default()) lv_group_add_obj(lv_group_get_default(), button);
         }
     }
+#if defined(ESP_PLATFORM) || defined(PANEL_DESKTOP)
+    action_button(settings_overlay,"Remote access",32,646,220,52,open_remote,0,CARD,TEXT);
+#endif
     settings_message = label(settings_overlay, "", 32, 646, small_font(), MUTED);
     lv_obj_set_width(settings_message, px(656));
+#if defined(ESP_PLATFORM) || defined(PANEL_DESKTOP)
+    lv_obj_set_x(settings_message, px(268));
+    lv_obj_set_width(settings_message, px(420));
+#endif
     lv_obj_add_flag(settings_message, LV_OBJ_FLAG_HIDDEN);
     settings_keyboard = address_keyboard(settings_overlay, settings_host, settings_keyboard_done);
 }

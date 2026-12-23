@@ -1,4 +1,8 @@
 dependencies:
+  esphome/noise-c:
+    version: "0.1.32"
+  espressif/esp_websocket_client:
+    version: "1.9.0"
   espressif/mqtt:
     version: "1.1.0"
   espressif/cjson:

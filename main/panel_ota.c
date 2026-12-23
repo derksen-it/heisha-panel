@@ -1,5 +1,8 @@
 #include "panel_ota.h"
 #include "panel_history.h"
+#include "panel_screenshot.h"
+#include "panel_remote.h"
+#include "bsp/esp-bsp.h"
 #include "panel_wifi.h"
 #include "ota_upload.h"
 
@@ -103,12 +106,17 @@ static esp_err_t status_get(httpd_req_t *request)
         const unsigned char value = original[i];
         version[i] = value >= 32 && value < 127 && value != '"' && value != '\\' ? value : '_';
     }
-    char response[192];
+    panel_remote_view_t remote;
+    panel_remote_view(&remote);
+    unsigned paired = 0;
+    for (unsigned i = 0; i < PANEL_REMOTE_PHONES; ++i) paired += remote.paired[i];
+    char response[384];
     snprintf(response, sizeof(response),
-             "{\"version\":\"%s\",\"slot\":\"%s\",\"capacity\":%lu,\"firmware\":\"%s\",\"nvs_removed\":%d,\"ready\":%s}",
+             "{\"version\":\"%s\",\"slot\":\"%s\",\"capacity\":%lu,\"firmware\":\"%s\",\"nvs_removed\":%d,\"ready\":%s,\"remote\":{\"enabled\":%s,\"connected\":%s,\"paired\":%u,\"sessions\":%u}}",
              version, running ? running->label : "unknown",
              (unsigned long)(next ? next->size : 0), PANEL_OTA_FILENAME, nvs_removed,
-             atomic_load(&upload_ready) && !atomic_load(&reboot_pending) ? "true" : "false");
+             atomic_load(&upload_ready) && !atomic_load(&reboot_pending) ? "true" : "false",
+             remote.enabled ? "true" : "false", remote.connected ? "true" : "false", paired, remote.sessions);
     httpd_resp_set_type(request, "application/json");
     httpd_resp_set_hdr(request, "Cache-Control", "no-store");
     return httpd_resp_sendstr(request, response);
@@ -226,6 +234,28 @@ static esp_err_t update_post(httpd_req_t *request)
     }
 }
 
+static bool screenshot_send(void *context, const void *data, size_t size)
+{
+    return httpd_resp_send_chunk(context, data, size) == ESP_OK;
+}
+static esp_err_t screenshot_get(httpd_req_t *request)
+{
+    if (!bsp_display_lock(1000))
+        return reply(request, "503 Service Unavailable", "Display busy. Try again.");
+    panel_screenshot_t image;
+    bool captured = panel_screenshot_capture(&image);
+    bsp_display_unlock();
+    if (!captured)
+        return reply(request, "503 Service Unavailable", "Screenshot unavailable or insufficient memory.");
+    httpd_resp_set_type(request, "image/bmp");
+    httpd_resp_set_hdr(request, "Cache-Control", "no-store");
+    httpd_resp_set_hdr(request, "X-Content-Type-Options", "nosniff");
+    httpd_resp_set_hdr(request, "Content-Disposition", "inline; filename=heisha-panel.bmp");
+    bool sent = panel_screenshot_write(&image, screenshot_send, request);
+    panel_screenshot_free(&image);
+    return sent ? httpd_resp_send_chunk(request, NULL, 0) : ESP_FAIL;
+}
+
 static esp_err_t start_server(httpd_handle_t *server)
 {
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
@@ -242,6 +272,7 @@ static esp_err_t start_server(httpd_handle_t *server)
         {.uri = "/update", .method = HTTP_GET, .handler = page_get, .user_ctx = (void *)ota_page},
         {.uri = "/api/history", .method = HTTP_GET, .handler = panel_history_get},
         {.uri = "/api/live", .method = HTTP_GET, .handler = panel_live_get},
+        {.uri = "/api/screenshot", .method = HTTP_GET, .handler = screenshot_get},
         {.uri = "/api/status", .method = HTTP_GET, .handler = status_get},
         {.uri = "/api/update", .method = HTTP_POST, .handler = update_post},
     };

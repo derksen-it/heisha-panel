@@ -15,6 +15,7 @@ import java.util.concurrent.Executors;
 
 public final class PanelService extends Service {
     private static final ExecutorService workers = Executors.newSingleThreadExecutor();
+    private ScreenshotServer screenshots;
     private static final String CHANNEL = "heat_pump";
 
     @Override public void onCreate() {
@@ -28,6 +29,8 @@ public final class PanelService extends Service {
             .setContentTitle("Heisha Panel")
             .setContentText("Panel running. Remove it from Recents to stop.")
             .setContentIntent(open).setOngoing(true).build());
+        screenshots = new ScreenshotServer();
+        screenshots.start();
         workers.execute(() -> {
             if (!Panel.start()) new Handler(Looper.getMainLooper()).post(() -> {
                 Toast.makeText(this, "Cannot start panel workers", Toast.LENGTH_LONG).show();
@@ -43,6 +46,7 @@ public final class PanelService extends Service {
     @Override public IBinder onBind(Intent intent) { return null; }
 
     @Override public void onDestroy() {
+        if (screenshots != null) screenshots.close();
         workers.execute(Panel::stop);
         super.onDestroy();
     }

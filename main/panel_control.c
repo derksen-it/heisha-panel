@@ -14,6 +14,11 @@
 #include <string.h>
 
 static pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
+static struct {
+    uint64_t feedback, master, session;
+    int target;
+} thermostat_sent;
+
 static bool tank_control_enabled;
 static struct {
     panel_reset_status_t status;
@@ -35,7 +40,7 @@ static struct {
     int value, source_mode;
     bool owned, function_command, tank_function, cycle_sent, scheduled;
     bool startup_offset, braking, return_before_start;
-    uint64_t curve_configuration, source_revision, fell_to_target;
+    uint64_t zone_configuration, source_revision, fell_to_target;
     cycle_action_t cycle_action;
     curve_step_t curve_step;
     int source_offset;
@@ -198,9 +203,10 @@ static bool cv_command_parameters(panel_cv_action_t action, int value,
         *field = PANEL_HM_QUIET; *command = "SetQuietMode"; return value >= 0 && value <= 3;
     case PANEL_CV_POWERFUL:
         *field = PANEL_HM_POWERFUL; *command = "SetPowerfulMode"; return value >= 0 && value <= 3;
+    case PANEL_CV_THERMOSTAT:
     case PANEL_CV_SHIFT:
         *field = PANEL_HM_ZONE_REQUEST; *command = "SetZ1HeatRequestTemperature";
-        return value >= -5 && value <= 5;
+        return action == PANEL_CV_THERMOSTAT ? panel_room_setpoint_valid(value) : value >= -5 && value <= 5;
     case PANEL_CV_FORCE_DHW:
         *field = PANEL_HM_FORCE_DHW; *command = "SetForceDHW";
         return value == 0 || value == 1;
@@ -219,6 +225,7 @@ static bool cv_supported(panel_cv_action_t action, panel_hm_field_t field, int v
                          const panel_hm_snapshot_t *view)
 {
     if (view->mqtt_status != PANEL_HM_LIVE || !view->fields[field].known) return false;
+    if (action == PANEL_CV_THERMOSTAT) return panel_internal_thermostat(view);
     if (action == PANEL_CV_FORCE_DHW) return panel_force_dhw_allowed(view, value != 0);
     if (action == PANEL_CV_SHIFT)
         return view->fields[PANEL_HM_ZONE_SENSOR].known && view->fields[PANEL_HM_ZONE_SENSOR].value == 0 &&
@@ -256,6 +263,12 @@ void panel_control_cv_sent(uint64_t deadline, uint64_t session)
     pthread_mutex_lock(&mutex);
     if (request.phase == CV_WAITING && request.deadline == deadline &&
         request.mqtt_generation == session) {
+        if (request.action == PANEL_CV_THERMOSTAT) {
+            thermostat_sent.feedback = request.revision;
+            thermostat_sent.target = request.value;
+            thermostat_sent.master = request.master_generation;
+            thermostat_sent.session = session;
+        }
         if (request.cycle_action != CYCLE_NONE) request.cycle_sent = true;
         if (request.owned && request.action == PANEL_CV_SHIFT) {
             if (request.curve_step == STEP_MAXIMUM) {
@@ -268,7 +281,7 @@ void panel_control_cv_sent(uint64_t deadline, uint64_t session)
                 cold.due = panel_now_ms() + 5 * CURVE_MINUTE_MS;
             } else if (request.value == -5 || request.return_before_start)
                 panel_brake_sent(request.source_offset, request.return_before_start,
-                                 request.curve_configuration, session, request.revision);
+                                 request.zone_configuration, session, request.revision);
             // Only a published step starts the next interval, even if feedback is lost.
             auto_curve.step_since = panel_now_ms();
             if (request.braking) ++auto_curve.brake_attempts;
@@ -284,6 +297,7 @@ static bool queue_request(panel_cv_action_t action, int value, const panel_hm_sn
 {
     panel_hm_field_t field;
     const char *command;
+    if (action == PANEL_CV_THERMOSTAT && !owned) return false;
     if (!cv_command_parameters(action, value, &field, &command) || !request.available ||
         !cv_supported(action, field, value, view)) return false;
     panel_master_snapshot_t master;
@@ -623,11 +637,31 @@ static void prepare_curve_request(const panel_hm_snapshot_t *view)
         curve_edit.pending = false;
 }
 
-static uint64_t live_curve_revision(int observed)
+static uint64_t live_zone_revision(int observed)
 {
     bool matches;
     uint64_t revision = panel_heishamon_mqtt_revision(PANEL_HM_ZONE_REQUEST, observed, &matches);
     return matches ? revision : 0;
+}
+
+static void prepare_thermostat(const panel_hm_snapshot_t *view)
+{
+    if (!panel_internal_thermostat(view) || function_change.active || curve_edit.pending ||
+        request.phase != CV_IDLE) return;
+    panel_master_snapshot_t owner;
+    panel_master_snapshot(&owner);
+    if (!owner.master) return;
+    panel_room_control_input_t room;
+    panel_room_control_input(&room);
+    int target = panel_thermostat_target(view, &room);
+    if (!target) return;
+    uint64_t feedback = live_zone_revision((int)view->fields[PANEL_HM_ZONE_REQUEST].value);
+    if (!feedback) return;
+    // A timeout alone does not justify sending again against the same TOP27 report.
+    if (thermostat_sent.feedback == feedback && thermostat_sent.target == target &&
+        thermostat_sent.master == owner.generation && thermostat_sent.session == view->mqtt_generation) return;
+    if (queue_request(PANEL_CV_THERMOSTAT, target, view, false, true))
+        request.zone_configuration = room.configuration_revision;
 }
 
 static cycle_action_t cycle_demand(const panel_hm_snapshot_t *view,
@@ -650,7 +684,7 @@ static cycle_action_t cycle_demand(const panel_hm_snapshot_t *view,
     if (panel_brake_return_due(view, room) && room->before_brake > -4) {
         *value = room->before_brake - 1;
         return panel_curve_allowed(view, room, *value) &&
-            live_curve_revision((int)view->curve_correction.value) ?
+            live_zone_revision((int)view->curve_correction.value) ?
             CYCLE_RETURN : CYCLE_NONE;
     }
     if (!off) return CYCLE_NONE;
@@ -665,7 +699,7 @@ static bool cycle_request_valid(const panel_hm_snapshot_t *view)
     int value = 0;
     return request.cycle_action != CYCLE_NONE && view->mqtt_generation == request.mqtt_generation &&
         view->function_revision == request.source_revision &&
-        room.configuration_revision == request.curve_configuration &&
+        room.configuration_revision == request.zone_configuration &&
         cycle_demand(view, &room, &value) == request.cycle_action && value == request.value;
 }
 
@@ -709,7 +743,7 @@ static void prepare_cycle(const panel_hm_snapshot_t *view)
         request.return_before_start = panel_cv_off(view);
         request.source_offset = room.before_brake;
     }
-    request.curve_configuration = room.configuration_revision;
+    request.zone_configuration = room.configuration_revision;
     request.source_revision = view->function_revision;
     cycle.attempted = action;
     cycle.attempted_value = value;
@@ -808,7 +842,7 @@ static void prepare_auto_curve(const panel_hm_snapshot_t *view)
     bool braking = room.temperature.value == panel_room_brake_at(&room);
     if (!braking) auto_curve.brake_attempts = 0;
     int observed = (int)view->curve_correction.value;
-    uint64_t feedback = view->curve_correction.known ? live_curve_revision(observed) : 0;
+    uint64_t feedback = view->curve_correction.known ? live_zone_revision(observed) : 0;
     if (!feedback) {
         panel_room_clear_drop(room.fell_to_target);
         return;
@@ -831,22 +865,29 @@ static void prepare_auto_curve(const panel_hm_snapshot_t *view)
     if (queue_request(PANEL_CV_SHIFT, desired, view, false, true)) {
         request.curve_step = step;
         request.braking = braking;
-        request.curve_configuration = room.configuration_revision;
+        request.zone_configuration = room.configuration_revision;
         request.fell_to_target = room.fell_to_target;
         request.source_offset = observed;
     }
 }
 
-bool panel_control_validate_curve_shift(const panel_hm_snapshot_t *view, int value)
+bool panel_control_validate_zone_request(const panel_hm_snapshot_t *view, int value)
 {
     pthread_mutex_lock(&mutex);
-    bool active = request.phase == CV_WAITING && request.action == PANEL_CV_SHIFT &&
+    bool active = request.phase == CV_WAITING &&
+        (request.action == PANEL_CV_SHIFT || request.action == PANEL_CV_THERMOSTAT) &&
         request.owned && request.value == value;
     if (!active) {
         pthread_mutex_unlock(&mutex);
         return false;
     }
-    if (request.cycle_action == CYCLE_RETURN) {
+    if (request.action == PANEL_CV_THERMOSTAT) {
+        panel_room_control_input_t room;
+        panel_room_control_input(&room);
+        active = room.configuration_revision == request.zone_configuration &&
+            panel_thermostat_target(view, &room) == value &&
+            live_zone_revision((int)view->fields[PANEL_HM_ZONE_REQUEST].value);
+    } else if (request.cycle_action == CYCLE_RETURN) {
         active = cycle_request_valid(view);
         if (!active) cycle.attempted = CYCLE_NONE;
     } else {
@@ -856,11 +897,11 @@ bool panel_control_validate_curve_shift(const panel_hm_snapshot_t *view, int val
         panel_master_snapshot_t owner;
         panel_master_snapshot(&owner);
         observe_recovery_temperature(&room);
-        uint64_t feedback = live_curve_revision(request.source_offset);
+        uint64_t feedback = live_zone_revision(request.source_offset);
         active = owner.master && owner.generation == request.master_generation &&
             view->mqtt_generation == request.mqtt_generation &&
             view->curve_correction.value == request.source_offset &&
-            room.configuration_revision == request.curve_configuration &&
+            room.configuration_revision == request.zone_configuration &&
             view->curve_correction.known && feedback && panel_cv_active(view, &room) &&
             !panel_room_too_warm(&room) &&
             !panel_brake_return_due(view, &room) &&
@@ -872,7 +913,7 @@ bool panel_control_validate_curve_shift(const panel_hm_snapshot_t *view, int val
     }
     if (!active) {
         request.phase = CV_IDLE;
-        snprintf(request.message, sizeof(request.message), "Request cancelled; curve conditions changed");
+        snprintf(request.message, sizeof(request.message), "Request cancelled; zone conditions changed");
     }
     pthread_mutex_unlock(&mutex);
     return active;
@@ -1030,7 +1071,7 @@ static void prioritize_cv(const panel_hm_snapshot_t *view)
     if (stop && cycle.attempted == CYCLE_STOP && panel_now_ms() < cycle.retry_ms) return;
     bool brake = room.temperature.value == panel_room_brake_at(&room) &&
         view->curve_correction.known && view->curve_correction.value != -5 &&
-        live_curve_revision((int)view->curve_correction.value) && curve_due(&room, false);
+        live_zone_revision((int)view->curve_correction.value) && curve_due(&room, false);
     if (!stop && (!brake || (request.action == PANEL_CV_SHIFT && request.value == -5))) return;
     if (request.owned) panel_master_cancel_cv();
     if (request.owned && request.action == PANEL_CV_TANK_TARGET) {
@@ -1149,12 +1190,25 @@ void panel_control_broker_tick(void)
             snprintf(request.message, sizeof(request.message), "Powerful request superseded");
         }
     }
+    if (request.phase != CV_IDLE && request.action == PANEL_CV_THERMOSTAT) {
+        panel_room_control_input_t room;
+        panel_room_control_input(&room);
+        bool stop = panel_powerful_at_stop(&room) && panel_powerful_ready(&view, true) &&
+            view.fields[PANEL_HM_POWERFUL].value != powerful.stop_attempted_mode;
+        if (stop || (view.fields[PANEL_HM_ZONE_REQUEST].value != request.value &&
+                     panel_thermostat_target(&view, &room) != request.value)) {
+            panel_master_cancel_cv();
+            request.phase = CV_IDLE;
+            snprintf(request.message, sizeof(request.message), "Room request superseded");
+        }
+    }
     prioritize_cv(&view);
     prepare_goal_change();
     prepare_function_change(&view);
     prepare_curve_request(&view);
     /* Powerful can only be stopped while Heat is still enabled. */
     prepare_powerful(&view);
+    prepare_thermostat(&view);
     prepare_cycle(&view);
     prepare_auto_curve(&view);
     prepare_timed(PANEL_PLAN_TANK, &view);
@@ -1194,7 +1248,7 @@ void panel_control_broker_tick(void)
         panel_room_control_input_t room;
         panel_room_control_input(&room);
         if (room.curve_auto != request.owned ||
-            (request.owned && room.configuration_revision != request.curve_configuration))
+            (request.owned && room.configuration_revision != request.zone_configuration))
             cancel_reason = "Request cancelled; curve control changed";
     }
     if (!cancel_reason && request.owned && request.action == PANEL_CV_TANK_TARGET &&

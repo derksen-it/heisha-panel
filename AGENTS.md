@@ -1,10 +1,54 @@
 # Heisha Panel — development guidelines
 
+Always read `AGENTS.local.md` next to this file before starting any task
+in this directory or its subdirectories if the file exists.
+
 Use **Heisha Panel** for the product and Panasonic Aquarea for the heat pumps.
 Use `heisha_panel_p4` (P4) and `heisha_panel_s3` (S3) as ESP-IDF project names.
 Panel coordination and preferences use `heisha_panel/<prefix>/`. Keep the
 HeishaMon prefix and external sensor topics independent of the product name.
 The Android application ID is `org.heisha.panel`.
+
+## Screenshot API — December 23, 2026
+
+- The user requested `/api/screenshot` on S3, P4 and the native Android tablet,
+  with only S3 flashing authorized for this change.
+- `main/panel_screenshot.c` captures RGB565 through LVGL's maintained snapshot
+  API, with aligned PSRAM on ESP. Capture requires the display lock or Android
+  UI thread; release that lock before streaming the independent BMP.
+- Firmware uses the existing HTTP server. Android uses a bounded read-only
+  listener on port 8080 during its foreground service, with UI-thread capture.
+  Never route screenshot requests into controls or MQTT.
+- Keep LV_USE_SNAPSHOT enabled for both board profiles and the shared host/
+  tablet LVGL configuration. Test BMP orientation, colors, stride and cleanup
+  with tests/test_screenshot.py; test tablet HTTP with test_screenshot_tablet.py.
+- Screenshots contain the visible screen, including any open pairing QR code;
+  do not publish captured private screens or retain them in Git.
+- S3 USB application-only flash verified with startup ready=true. Real HTTP
+  captures decoded as 480 × 480 BMP (460,866 bytes), in 1.37–1.50 seconds.
+  Repeated requests and an interrupted download followed by a new request passed.
+  P4 firmware and the arm64 tablet APK built; neither device was flashed.
+
+## Encrypted relay — December 23, 2026
+
+- The user authorized QR pairing, encrypted relay access on desktop and ESP32,
+  flashing the S3 connected to mac-mini, and testing three dummy phones.
+- `main/relay/` owns shared Noise-C sessions and snapshots. Desktop and ESP
+  transports are adapters; Flutter vendors the same C wrapper. Use established
+  Noise-C/libsodium APIs. Do not add a plaintext fallback or pump command path.
+- No relay worker without a stored phone or active invitation/approval. USB
+  administration is opt-in via CONFIG_HEISHA_REMOTE_CONSOLE.
+- Remote access defaults disabled; Settings explicitly enables and persists a
+  private local profile. Keep private keys, channels and invitations out of
+  MQTT synchronization, Git and diagnostics. USB pairing output is sensitive.
+- Up to three approved phone identities, each with a separate encrypted session,
+  plus one bounded transient reconnect slot. Preserve expiry and local approval.
+- Keep `heisha-panel.cv` version 1 aligned with the Flutter parser and doc/relay.md.
+  Unknown/null readings and selected room sensor/target semantics must survive.
+- ESP crypto callers require 16 KiB PSRAM task stacks, including LVGL and the
+  local USB console. Use verified WSS, certificate bundles and bounded buffers.
+- Native Android tablet remote access is not yet included. S3 hardware tests
+  send encrypted keepalives only; they must never publish pump commands.
 
 ## Keep wall-mount files out of Git
 
@@ -384,9 +428,14 @@ only if the user explicitly requests it.
 ## Zone 1 internal thermostat
 
 - TOP111=2 displays the reported TOP27 room target (10–30 °C) read-only.
-  Never derive a Panasonic thermostat setpoint from the panel target.
-  External thermostat, thermistor and unknown sensors also disable automatic
-  curve correction. Powerful has separate rules.
+  In active Heat or Heat + Tank the master compares the selected
+  room sensor with the effective panel target. Request TOP33 plus 2 °C below
+  target or TOP33 minus 2 °C above target. Hold at equality or without a
+  fresh, valid Panasonic internal thermostat reading (TOP33).
+  Compare before rounding half up and clamping to 10–30 °C. Require a valid
+  room reading, live MQTT TOP27, defrost Off and no known fault. Recheck at
+  dispatch. Keep Powerful thresholds relative to the panel target. Curve Auto
+  and automatic CV switching apply only to weather-compensated water control.
 
 ## Control and settings review — December 12, 2026
 
@@ -938,6 +987,9 @@ context in future sessions; later user instructions take precedence.
   in whole degrees. Never plot the pump's TOP9 as the panel target.
   Word 3 bit 15 marks extended rows except 0xffff. Bits 0–5 hold the tank
   target minus 40 and bits 6–14 hold the effective room target in tenths.
+  For the internal thermostat only, word 5 bit 15 marks packed readings
+  except 0xffff. Bits 10–14 store TOP27 in whole °C (31 unknown), bits
+  0–9 store TOP33 in tenths of °C plus 200. Preserve legacy TOP27 decoding.
   In extended rows word 9 packs compressor Hz and RSSI + 128. Word 12 packs
   centibar (10 bits), Curve Auto, CV warm-up and TOP4 (4 bits). Word 13
   stores room hundredths + 5000 and defrost in the top two bits. Word 14

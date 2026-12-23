@@ -12,10 +12,13 @@ list(APPEND heisha_requires bt)
 if(IDF_TARGET STREQUAL "esp32p4")
     list(APPEND heisha_requires esp_hosted)
 endif()
+list(APPEND heisha_sources "${heisha_main}/relay/heisha_noise.c" "${heisha_main}/relay/panel_remote.c"
+    "${heisha_main}/relay/panel_remote_esp.c" "${heisha_main}/relay/panel_relay_snapshot.c")
+list(APPEND heisha_requires esp_websocket_client noise-c)
 set(heisha_embedded "")
 
 if(IDF_TARGET STREQUAL "esp32p4" OR IDF_TARGET STREQUAL "esp32s3")
-    list(APPEND heisha_sources "${heisha_main}/panel_ota.c" "${heisha_main}/ota_upload.c" "${heisha_main}/panel_history.c" "${heisha_main}/panel_memory.c")
+    list(APPEND heisha_sources "${heisha_main}/panel_ota.c" "${heisha_main}/ota_upload.c" "${heisha_main}/panel_history.c" "${heisha_main}/panel_memory.c" "${heisha_main}/panel_screenshot.c")
     list(APPEND heisha_requires app_update esp_app_format esp_http_server esp_partition esp_rom)
     list(APPEND heisha_embedded "${heisha_main}/ota.html" "${heisha_main}/graphs.html")
 else()
@@ -24,7 +27,7 @@ endif()
 
 idf_component_register(
     SRCS ${heisha_sources}
-    INCLUDE_DIRS "${heisha_main}"
+    INCLUDE_DIRS "${heisha_main}" "${heisha_main}/relay"
     PRIV_REQUIRES ${heisha_requires}
     EMBED_TXTFILES ${heisha_embedded}
 )
@@ -54,3 +57,10 @@ target_link_options(${heisha_mosquitto_lib} INTERFACE "-Wl,--wrap=plugin__handle
 set_source_files_properties("${heisha_mosquitto_dir}/mosquitto/src/plugin_public.c"
     TARGET_DIRECTORY ${heisha_mosquitto_lib}
     PROPERTIES COMPILE_DEFINITIONS mosquitto_client_username=heisha_unused_plugin_username)
+
+# Keep the maintained cryptographic sources intact; enable standard identity
+# handshakes in addition to the package's smaller PSK-only build configuration.
+idf_component_get_property(heisha_noise_lib esphome__noise-c COMPONENT_LIB)
+get_target_property(heisha_noise_definitions ${heisha_noise_lib} COMPILE_DEFINITIONS)
+list(REMOVE_ITEM heisha_noise_definitions NOISE_USE_PROTOCOL_NAME_TABLE=0)
+set_property(TARGET ${heisha_noise_lib} PROPERTY COMPILE_DEFINITIONS ${heisha_noise_definitions} NOISE_USE_PROTOCOL_NAME_TABLE=1 NOISE_USE_CUSTOM_RAND=0)

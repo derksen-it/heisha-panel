@@ -9,6 +9,13 @@ config HEISHA_SNTP_LOG
         Trace the SNTP client's own DNS resolution, sends and retries on USB.
         Leave general DNS and packet logging disabled.
 
+config HEISHA_REMOTE_CONSOLE
+    bool "Enable USB administration for relay development"
+    default n
+    help
+        Accept pairing and approval commands over the physical serial console.
+        Keep off during normal use. Pairing responses contain private QR data.
+
 config HEISHA_MEMORY_LOG
     bool
     default y

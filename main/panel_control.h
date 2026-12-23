@@ -7,6 +7,7 @@
 typedef enum {
     PANEL_CV_COMFORT, PANEL_CV_EFFICIENCY, PANEL_CV_QUIET, PANEL_CV_POWERFUL,
     PANEL_CV_SHIFT, PANEL_CV_HEATING, PANEL_CV_TANK_TARGET, PANEL_CV_POWER, PANEL_CV_FORCE_DHW,
+    PANEL_CV_THERMOSTAT,
 } panel_cv_action_t;
 typedef enum { RESET_IDLE, RESET_QUEUED, RESET_WAITING, RESET_UNCONFIRMED } panel_reset_status_t;
 bool panel_control_reset_fault(uint64_t fault_id, uint64_t session);
@@ -39,5 +40,5 @@ void panel_control_schedule(panel_schedule_kind_t kind, uint16_t options);
 /* Called by the master worker without the master mutex. */
 bool panel_control_validate_cv_switch(const panel_hm_snapshot_t *view);
 void panel_control_cv_sent(uint64_t deadline, uint64_t session);
-bool panel_control_validate_curve_shift(const panel_hm_snapshot_t *view, int value);
+bool panel_control_validate_zone_request(const panel_hm_snapshot_t *view, int value);
 void panel_control_broker_stopped(void);

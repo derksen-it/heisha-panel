@@ -53,3 +53,7 @@ target_include_directories(heisha_panel_desktop PRIVATE ../../main)
 target_link_libraries(heisha_panel_desktop PRIVATE lvgl::lvgl heisha_mosquitto heisha_settings heisha_mqtt_client)
 target_compile_definitions(heisha_panel_desktop PRIVATE PANEL_MQTT_PORT=1884 PANEL_DESKTOP)
 target_compile_options(heisha_panel_desktop PRIVATE -Wall -Wextra -Werror)
+
+# Desktop WSS adapter for the shared encrypted remote access manager.
+add_subdirectory(relay)
+target_link_libraries(heisha_panel_desktop PRIVATE heisha_relay)

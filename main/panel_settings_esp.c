@@ -170,3 +170,7 @@ done:
     esp_http_client_cleanup(client);
     return status;
 }
+
+/* Private remote access identities are local-only and never MQTT preferences. */
+bool panel_settings_relay_load(char *value, size_t capacity) { return storage_load(value, capacity, "relay"); }
+bool panel_settings_relay_save(const char *value) { return storage_save(value, "relay"); }

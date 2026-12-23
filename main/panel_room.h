@@ -13,6 +13,29 @@ static inline bool panel_room_setpoint_valid(int value)
     return value >= 10 && value <= 30;
 }
 
+// Zero means hold. Compare before rounding to the Panasonic whole-degree setting.
+static inline int panel_thermostat_target(const panel_hm_snapshot_t *view,
+                                          const panel_room_control_input_t *room)
+{
+    const panel_hm_reading_t *f = view->fields;
+    if (!panel_internal_thermostat(view) || room->curve_sync_pending ||
+        !f[PANEL_HM_CONTROLLER_TEMP].known ||
+        !room->temperature.known || !room->target.known ||
+        room->temperature.value == room->target.value ||
+        view->mqtt_status != PANEL_HM_LIVE || view->fault_blocked ||
+        !f[PANEL_HM_POWER_STATE].known || f[PANEL_HM_POWER_STATE].value != 1 ||
+        !f[PANEL_HM_MODE].known || (f[PANEL_HM_MODE].value != 0 && f[PANEL_HM_MODE].value != 4) ||
+        !f[PANEL_HM_DEFROST].known || f[PANEL_HM_DEFROST].value != 0 ||
+        !f[PANEL_HM_ZONE_REQUEST].known ||
+        !panel_room_setpoint_valid((int)f[PANEL_HM_ZONE_REQUEST].value)) return 0;
+    // The selected sensor determines demand. TOP33 supplies the Panasonic reference.
+    int target = (int)lroundf(f[PANEL_HM_CONTROLLER_TEMP].value) +
+        (room->temperature.value < room->target.value ? 2 : -2);
+    if (target < 10) target = 10;
+    if (target > 30) target = 30;
+    return target == f[PANEL_HM_ZONE_REQUEST].value ? 0 : target;
+}
+
 static inline bool panel_cv_inputs(const panel_hm_snapshot_t *view,
                                   const panel_room_control_input_t *room)
 {
@@ -114,9 +137,10 @@ static inline bool panel_curve_allowed(const panel_hm_snapshot_t *view,
 
 // The lease worker checks telemetry. The controller also checks the saved
 // offset, direction and timing under its mutex immediately before dispatch.
-static inline bool panel_curve_candidate(const panel_hm_snapshot_t *view,
+static inline bool panel_zone_candidate(const panel_hm_snapshot_t *view,
                                          const panel_room_control_input_t *room, int value)
 {
+    if (panel_room_setpoint_valid(value)) return panel_thermostat_target(view, room) == value;
     if (panel_curve_allowed(view, room, value)) return true;
     if (!view->curve_correction.known || !panel_cv_active(view, room) ||
         room->temperature.value >= panel_room_brake_at(room)) return false;

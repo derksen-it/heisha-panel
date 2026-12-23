@@ -49,7 +49,7 @@ add_library(panel SHARED panel_android.c
     "${desktop}/panel_settings_desktop.c" "${desktop}/panel_mqtt_desktop.c"
     "${shared}/panel_settings.c" "${shared}/panel_schedule.c" "${shared}/panel_gui.c" "${shared}/panel_control.c"
     "${shared}/panel_heishamon.c" "${shared}/panel_master.c" "${shared}/panel_mqtt_service.c"
-    "${shared}/panel_mqtt_broker.c")
+    "${shared}/panel_mqtt_broker.c" "${shared}/panel_screenshot.c")
 target_include_directories(panel PRIVATE "${desktop}" "${shared}")
 target_compile_definitions(panel PRIVATE PANEL_MQTT_EXTERNAL_ONLY)
 target_compile_options(panel PRIVATE -Wall -Wextra -Werror)

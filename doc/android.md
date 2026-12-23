@@ -72,3 +72,9 @@ the pairing dialog is temporary.
 Run `./tools/deploy-android.sh` to build the APK, check the device serial,
 install the app and open it. If the connection fails, check the tablet's
 IP address and current debugging port.
+
+## Screenshots
+
+The running tablet app serves its 720 × 720 panel screen at
+`http://TABLET_IP:8080/api/screenshot`. See [Screenshots](screenshots.md) for
+curl examples and API behavior.

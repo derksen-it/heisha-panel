@@ -6,6 +6,7 @@
 #include "freertos/task.h"
 #include "esp_log.h"
 #include "esp_err.h"
+#include "esp_heap_caps.h"
 #include "lvgl.h"
 #include "bsp/esp-bsp.h"
 #include "bsp/display.h"
@@ -15,6 +16,7 @@
 #include "panel_switchbot.h"
 #include "panel_mqtt.h"
 #include "panel_settings.h"
+#include "panel_remote.h"
 #include "panel_settings_platform.h"
 #if CONFIG_HEISHA_OTA_ENABLED
 #include "panel_ota.h"
@@ -38,13 +40,21 @@ void app_main(void)
     if (removed < 0) ESP_LOGW("main", "Could not verify removal of obsolete NVS settings");
     else ESP_LOGI("main", "Removed %d obsolete NVS settings", removed);
     panel_settings_init();
-#ifdef CONFIG_HEISHA_S3_EXTERNAL_STACKS
-    bsp_display_cfg_t display = {.lvgl_port_cfg = ESP_LVGL_PORT_INIT_CONFIG()};
-    display.lvgl_port_cfg.task_stack_caps = PANEL_STACK_CAPS;
-    ESP_ERROR_CHECK(bsp_display_start_with_config(&display) != NULL ? ESP_OK : ESP_FAIL);
+    panel_remote_init();
+#if CONFIG_IDF_TARGET_ESP32P4
+    bsp_display_cfg_t display = {
+        .lv_adapter_cfg = ESP_LV_ADAPTER_DEFAULT_CONFIG(),
+        .rotation = ESP_LV_ADAPTER_ROTATE_0,
+        .tear_avoid_mode = ESP_LV_ADAPTER_TEAR_AVOID_MODE_TRIPLE_PARTIAL,
+    };
+    display.lv_adapter_cfg.task_stack_size = 16384;
+    display.lv_adapter_cfg.stack_in_psram = true;
 #else
-    ESP_ERROR_CHECK(bsp_display_start() != NULL ? ESP_OK : ESP_FAIL);
+    bsp_display_cfg_t display = {.lvgl_port_cfg = ESP_LVGL_PORT_INIT_CONFIG()};
+    display.lvgl_port_cfg.task_stack_caps = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
+    display.lvgl_port_cfg.task_stack = 16384;
 #endif
+    ESP_ERROR_CHECK(bsp_display_start_with_config(&display) != NULL ? ESP_OK : ESP_FAIL);
     ESP_ERROR_CHECK(bsp_display_backlight_on());
     ESP_ERROR_CHECK(bsp_display_brightness_set(50));
 
@@ -66,6 +76,10 @@ void app_main(void)
     }
 #if CONFIG_HEISHA_OTA_ENABLED
     ESP_ERROR_CHECK(panel_ota_start(removed));
+#endif
+    if (!panel_remote_start_if_needed()) ESP_LOGE("main", "Remote worker could not start");
+#if CONFIG_HEISHA_REMOTE_CONSOLE
+    panel_remote_console_start();
 #endif
     ESP_LOGI("panel_memory", "task=main stack_min_free=%zu bytes",
              uxTaskGetStackHighWaterMark(NULL) * sizeof(StackType_t));

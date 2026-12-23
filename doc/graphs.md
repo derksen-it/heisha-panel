@@ -56,7 +56,11 @@ the beginning of the loaded data.
 
 **Room temperature** compares the selected sensor with the active target
 on the CV card. This includes changes from schedules and the selected MQTT
-target. **Room humidity** and **Room sensor** show humidity, battery level
+target. In Internal Thermostat mode, the **Internal thermostat** line
+shows the temperature measured by the Panasonic controller. It appears
+when the displayed period contains at least one such reading.
+
+**Room humidity** and **Room sensor** show humidity, battery level
 and signal strength when this panel receives the selected SwitchBot meter
 directly. A temperature received over MQTT alone has no Bluetooth details.
 

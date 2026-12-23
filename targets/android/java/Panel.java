@@ -23,6 +23,7 @@ public final class Panel extends Activity {
     private static native void touch(int x, int y, boolean pressed, boolean cancel);
     static native boolean start();
     static native void stop();
+    static native byte[] screenshot();
     private PanelView panel;
 
     @Override public void onCreate(Bundle state) {

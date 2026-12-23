@@ -4,6 +4,7 @@
 #include <string.h>
 #include "lvgl.h"
 #include "panel_gui.h"
+#include "panel_screenshot.h"
 #include "panel_heishamon.h"
 #include "panel_mqtt_desktop.h"
 #include "panel_settings.h"
@@ -116,4 +117,31 @@ JNIEXPORT void JNICALL Java_org_heisha_panel_Panel_stop(JNIEnv *env, jclass type
     (void)type;
     panel_mqtt_desktop_stop();
     panel_settings_stop();
+}
+
+/* Invoked on Android's UI thread, alongside render and input. */
+typedef struct { JNIEnv *env; jbyteArray bytes; jsize offset; } screenshot_output_t;
+static bool screenshot_copy(void *context, const void *data, size_t size)
+{
+    screenshot_output_t *output = context;
+    (*output->env)->SetByteArrayRegion(output->env, output->bytes, output->offset,
+                                      (jsize)size, data);
+    output->offset += (jsize)size;
+    return !(*output->env)->ExceptionCheck(output->env);
+}
+JNIEXPORT jbyteArray JNICALL Java_org_heisha_panel_Panel_screenshot(JNIEnv *env, jclass type)
+{
+    (void)type;
+    if (!initialized) return NULL;
+    panel_screenshot_t image;
+    if (!panel_screenshot_capture(&image)) return NULL;
+    screenshot_output_t output = {.env = env};
+    output.bytes = (*env)->NewByteArray(env, (jsize)panel_screenshot_size(&image));
+    bool ok = output.bytes && panel_screenshot_write(&image, screenshot_copy, &output);
+    panel_screenshot_free(&image);
+    if (!ok) {
+        if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+        return NULL;
+    }
+    return output.bytes;
 }

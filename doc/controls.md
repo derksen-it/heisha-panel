@@ -58,18 +58,38 @@ or returns.
    [connect an MQTT sensor](setup.md#use-an-mqtt-room-sensor-or-target).
 2. Open **CV** and use **−** or **+** to choose the temperature you want.
    The panel saves each change immediately.
-3. For automatic heating adjustments, open **Curve shift** and
-   [enable Auto](curve.md). You need Zone 1 water control with weather
-   compensation for this feature.
+3. For weather-compensated water control, open **Curve shift** and
+   [enable Auto](curve.md). For [Internal Thermostat](#internal-thermostat),
+   the panel starts adjusting the Panasonic setting automatically.
 
 The room target is shared across panels. If you select a **Room target topic**,
 changes on the panel also go to that topic, and your home automation system
 can set the target there. After a restart, the panel remembers the target and
 waits for a room reading before controlling heating.
 
-If you see **Panasonic room target**, the heat pump is using its internal
-thermostat. That reading is read-only. Changing the panel target leaves the
-Panasonic thermostat setting unchanged.
+### Internal thermostat
+
+When Zone 1 uses **Internal Thermostat**, the CV screen shows the reported
+**Panasonic room target**. With a room sensor selected and heating active,
+the master panel adjusts this setting automatically. Curve shift Auto has
+no effect in this mode.
+
+The selected room sensor determines whether heat is needed. The master
+sets the Panasonic target 2 °C above or below the temperature measured by
+the Panasonic internal thermostat (TOP33, Room_Thermostat_Temp).
+
+For example, with a panel target of 19 °C and an internal Panasonic reading
+of 21 °C, the master requests 23 °C when the selected room sensor reads below
+19 °C and 19 °C when it reads above 19 °C. At exactly 19 °C it holds the
+current setting. This also applies to scheduled targets. If either measurement
+is missing, invalid or stale, the master leaves the Panasonic setting alone.
+It rounds requests to whole degrees (half up) and limits them to 10–30 °C.
+
+[Powerful](#powerful-mode) uses the panel target for both thresholds.
+With the default settings, raising the panel target to 19 °C when the room
+is below 18 °C starts Powerful for up to 90 minutes. It stops at 18.8 °C.
+If the room reading becomes unavailable, the panel stops adjusting the
+thermostat and the last Panasonic setting remains in effect.
 
 ## Weekly room schedule
 

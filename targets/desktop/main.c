@@ -10,6 +10,8 @@
 #include "panel_mqtt_desktop.h"
 #include "panel_master.h"
 #include "panel_settings.h"
+#include "relay/panel_relay.h"
+#include "panel_remote.h"
 
 static volatile sig_atomic_t stop_requested;
 
@@ -97,6 +99,7 @@ int main(int argc, char **argv)
     lv_group_set_default(input_group);
     lv_indev_set_group(lv_sdl_keyboard_create(), input_group);
     panel_settings_init();
+    panel_remote_init();
     if ((step_up && !panel_settings_save_cv_step(true, step_up)) ||
         (step_down && !panel_settings_save_cv_step(false, step_down))) {
         fprintf(stderr, "Cannot save automatic offset intervals\n");
@@ -117,6 +120,7 @@ int main(int argc, char **argv)
         SDL_Quit();
         return EXIT_FAILURE;
     }
+    if (!panel_remote_start_if_needed()) fprintf(stderr, "Remote worker could not start\n");
     signal(SIGINT, request_stop);
     signal(SIGTERM, request_stop);
     (void)panel_mqtt_desktop_start();
@@ -152,6 +156,7 @@ int main(int argc, char **argv)
     }
     lv_deinit();
     SDL_Quit();
+    panel_relay_stop();
     panel_settings_stop();
     panel_mqtt_desktop_stop();
     puts("Desktop session completed.");

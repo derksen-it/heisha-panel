@@ -43,6 +43,9 @@ const path=require('node:path');
          values[11]=i===5?600:i===6?500:400;
          values[15]=0x8000+100*values[11]/values[10];
        }
+       if(i===8)values[5]=0x8000 | (23<<10) | 413;
+       if(i===10)values[5]=0x8000 | (31<<10) | 415;
+       if(i===11)values[5]=65535;
        if(i===7){
          values[3]=0xffcc;
          values[9]=values[12]=values[13]=values[14]=65535;
@@ -76,6 +79,14 @@ const path=require('node:path');
     [[-2,null],[null,35],[null,null]]);
   assert.deepEqual(await page.locator('article').nth(5).locator('.legend button:visible').allTextContents(),
     ['Curve shift · K','Request · °C']);
+  assert.deepEqual(await page.evaluate(()=>[8,9,10,11].map(i=>rows.get(start+i).slice(27,30))),
+    [[null,23,21.3],[-2,null,null],[null,null,21.5],[null,null,null]]);
+  assert.equal(await page.evaluate(()=>graphValue(start+9,29)),null);
+  const roomLines=page.locator('article').nth(1).locator('.legend button:visible');
+  assert.deepEqual(await roomLines.allTextContents(),['Room · °C','Target · °C','Internal thermostat · °C']);
+  await page.evaluate(()=>{zoom=[start,start+8];render()});
+  assert.deepEqual(await roomLines.allTextContents(),['Room · °C','Target · °C']);
+  await page.evaluate(()=>{zoom=null;render()});
   assert.equal(await page.evaluate(()=>rows.get(start+64)[26]),3);
   assert.deepEqual(await page.evaluate(()=>{
     zoom=[start+4,start+6];render();

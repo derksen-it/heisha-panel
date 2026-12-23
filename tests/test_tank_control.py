@@ -136,11 +136,11 @@ static void curve_case(const char *name) {
         expect(0,shift,5);
         panel_heishamon_snapshot(now_ms,&view);
         if (!strcmp(name,"curve_cold_cancel")) {
-            room_reading("19.51"); assert(!panel_control_validate_curve_shift(&view,5));
+            room_reading("19.51"); assert(!panel_control_validate_zone_request(&view,5));
             room_reading("19.9"); now_ms+=interval; tick(); assert(sends==1);
             return;
         }
-        assert(panel_control_validate_curve_shift(&view,5));
+        assert(panel_control_validate_zone_request(&view,5));
         if (!strcmp(name,"curve_cold_late") || !strcmp(name,"curve_cold_slow")) {
             panel_control_cv_sent(sent[0].deadline, sent[0].session);
             room_reading("19.7"); now_ms+=1000; tick(); assert(sends==1);
@@ -176,16 +176,16 @@ static void curve_case(const char *name) {
         room_reading("19.8"); tick(); expect(1,shift,4);
         panel_heishamon_snapshot(now_ms,&view);
         if (!strcmp(name,"curve_cold_cancel_return")) {
-            room_reading("19.79"); assert(!panel_control_validate_curve_shift(&view,4));
+            room_reading("19.79"); assert(!panel_control_validate_zone_request(&view,4));
             // The dispatch check was the only observation of this dip.
             room_reading("19.8"); now_ms+=interval; tick(); assert(sends==2);
             return;
         }
-        assert(panel_control_validate_curve_shift(&view,4)); confirm();
+        assert(panel_control_validate_zone_request(&view,4)); confirm();
         if (!strcmp(name,"curve_cold_dispatch_drop")) {
             now_ms+=interval; tick(); expect(2,shift,3);
             panel_heishamon_snapshot(now_ms,&view);
-            room_reading("19.7"); assert(!panel_control_validate_curve_shift(&view,3));
+            room_reading("19.7"); assert(!panel_control_validate_zone_request(&view,3));
             room_reading("19.9"); tick(); assert(sends==3); return;
         }
         if (!strcmp(name,"curve_cold_abort")) {
@@ -215,7 +215,7 @@ static void curve_case(const char *name) {
             now_ms+=interval-2; tick(); assert(sends==5-i);
             ++now_ms; tick(); expect(5-i,shift,i);
             panel_heishamon_snapshot(now_ms,&view);
-            assert(panel_control_validate_curve_shift(&view,i)); confirm();
+            assert(panel_control_validate_zone_request(&view,i)); confirm();
         }
         panel_room_control_input_t room; panel_room_control_input(&room); assert(!room.brake_saved);
         now_ms+=interval; tick(); assert(sends==6-saved);
@@ -242,7 +242,7 @@ static void curve_case(const char *name) {
         room_reading("20.1"); tick(); assert(sends==2);
         room_reading("19.9"); tick(); expect(2,shift,-3);
         panel_hm_snapshot_t view; panel_heishamon_snapshot(now_ms,&view);
-        assert(panel_control_validate_curve_shift(&view,-3));
+        assert(panel_control_validate_zone_request(&view,-3));
         panel_control_cv_sent(sent[2].deadline,sent[2].session);
         assert(panel_heishamon_receive_mqtt("pump/main/Z1_Heat_Request_Temp","-3",2,now_ms,true));
         tick(); assert(sends==3);
@@ -264,7 +264,7 @@ static void curve_case(const char *name) {
         tick(); feedback("Z1_Heat_Request_Temp","-3"); tick(); assert(sends==3);
         now_ms+=14999; tick(); expect(3,shift,-1);
         panel_hm_snapshot_t view; panel_heishamon_snapshot(now_ms,&view);
-        assert(panel_control_validate_curve_shift(&view,-1)); confirm();
+        assert(panel_control_validate_zone_request(&view,-1)); confirm();
         tick(); expect(4,"SetOperationMode",4);
         return;
     }
@@ -330,7 +330,7 @@ static void curve_case(const char *name) {
         room_reading("20"); tick(); expect(1,shift,-1);
         room_reading("20.1");
         panel_hm_snapshot_t view; panel_heishamon_snapshot(now_ms,&view);
-        assert(!panel_control_validate_curve_shift(&view,-1));
+        assert(!panel_control_validate_zone_request(&view,-1));
         feedback("Z1_Heat_Request_Temp","3");
         room_reading("20"); tick(); assert(sends==2);
         return;
@@ -421,7 +421,7 @@ static void curve_case(const char *name) {
         ++now_ms; tick(); expect(0,shift,1);
         panel_room_set_cv_step(true,3);
         panel_hm_snapshot_t view; panel_heishamon_snapshot(now_ms,&view);
-        assert(!panel_control_validate_curve_shift(&view,1));
+        assert(!panel_control_validate_zone_request(&view,1));
         ++confirmed; // Discard the cancelled request in the fake broker.
         now_ms+=59999; tick(); assert(sends==1);
         ++now_ms; tick(); expect(1,shift,1); confirm();
@@ -438,7 +438,7 @@ static void curve_case(const char *name) {
         ++now_ms; tick(); expect(0,shift,1);
         feedback("Compressor_Freq","0"); feedback("Compressor_Freq","1");
         panel_hm_snapshot_t view; panel_heishamon_snapshot(now_ms,&view);
-        assert(!view.cv_warming_up && panel_control_validate_curve_shift(&view,1));
+        assert(!view.cv_warming_up && panel_control_validate_zone_request(&view,1));
         return;
     }
     if (!strcmp(name,"curve_compressor_replay")) {
@@ -515,7 +515,7 @@ static void curve_case(const char *name) {
         feedback("Heatpump_State","1");
         if (queued) {
             panel_hm_snapshot_t view; panel_heishamon_snapshot(now_ms,&view);
-            assert(!panel_control_validate_curve_shift(&view,1));
+            assert(!panel_control_validate_zone_request(&view,1));
             return;
         }
         uint64_t started = now_ms;
@@ -615,11 +615,36 @@ static void curve_case(const char *name) {
         assert(sends==2 && !state().cv_on);
         return;
     }
+    if (!strcmp(name,"curve_thermostat")) {
+        feedback("Z1_Sensor_Settings","2");
+        feedback("Z1_Heat_Request_Temp","20");
+        tick(); assert(sends==0);
+        feedback("Room_Thermostat_Temp","127"); tick(); assert(sends==0);
+        feedback("Room_Thermostat_Temp","20.5");
+        tick(); expect(0,shift,23);
+        panel_hm_snapshot_t view; panel_heishamon_snapshot(now_ms,&view);
+        room_reading("20.0");
+        assert(!panel_control_validate_zone_request(&view,23));
+        tick(); assert(sends==1);
+        room_reading("19.7"); tick(); expect(1,shift,23);
+        assert(panel_control_validate_zone_request(&view,23));
+        panel_control_cv_sent(sent[1].deadline,sent[1].session);
+        now_ms+=16000; tick(); tick(); assert(sends==2);
+        room_reading("20.1"); tick(); expect(2,shift,19);
+        view.fields[PANEL_HM_CONTROLLER_TEMP].known = false;
+        assert(!panel_control_validate_zone_request(&view,19));
+        tick(); expect(3,shift,19);
+        feedback("Z1_Sensor_Settings","0");
+        panel_heishamon_snapshot(now_ms,&view);
+        assert(!panel_control_validate_zone_request(&view,19));
+        return;
+    }
     if (!strcmp(name,"curve_powerful")) {
         feedback("Powerful_Mode_Time","0");
         panel_target_apply(215, true); tick(); expect(0,"SetPowerfulMode",3); confirm();
         tick(); expect(1,shift,5); confirm();
-        room_reading("21.0"); tick(); expect(2,"SetPowerfulMode",0); confirm();
+        room_reading("21.29"); tick(); assert(sends==2);
+        room_reading("21.3"); tick(); expect(2,"SetPowerfulMode",0); confirm();
         room_reading("21.5"); tick(); expect(3,shift,4); confirm();
         now_ms+=5*60000; tick(); expect(4,shift,3);
         return;
@@ -645,7 +670,7 @@ static void curve_case(const char *name) {
         room_reading("20.1"); now_ms+=down_wait; tick(); expect(0,shift,-1);
         now_ms+=4000;
         panel_hm_snapshot_t view; panel_heishamon_snapshot(now_ms,&view);
-        assert(panel_control_validate_curve_shift(&view,-1));
+        assert(panel_control_validate_zone_request(&view,-1));
         uint64_t dispatched=now_ms;
         confirm(); room_reading("19.8");
         now_ms=dispatched+down_wait; tick(); assert(sends==1);
@@ -658,7 +683,7 @@ static void curve_case(const char *name) {
         // The queued -1 would now increase the live shift from -2 after only fifteen minutes.
         feedback("Z1_Heat_Request_Temp","-2"); room_reading("19.8");
         panel_hm_snapshot_t view; panel_heishamon_snapshot(now_ms,&view);
-        assert(!panel_control_validate_curve_shift(&view,-1));
+        assert(!panel_control_validate_zone_request(&view,-1));
         // No step was sent. Only the difference between the two intervals remains.
         now_ms+=up_wait-down_wait-1; tick(); assert(sends==1);
         ++now_ms; tick(); expect(1,shift,-1);
@@ -714,7 +739,7 @@ static void curve_case(const char *name) {
         room_reading("20"); now_ms+=up_wait; tick(); assert(!sends);
         room_reading("20.1"); room_reading("20"); tick(); expect(0,shift,1);
         panel_hm_snapshot_t view; panel_heishamon_snapshot(now_ms,&view);
-        assert(panel_control_validate_curve_shift(&view,1)); confirm();
+        assert(panel_control_validate_zone_request(&view,1)); confirm();
         now_ms+=up_wait; tick(); assert(sends==1);
         room_reading("20"); now_ms+=up_wait; tick(); assert(sends==1);
         room_reading("19.99"); tick(); expect(1,shift,2);
@@ -726,7 +751,7 @@ static void curve_case(const char *name) {
         room_reading("20.1"); room_reading("20"); tick(); expect(0,shift,1);
         room_reading("20");
         panel_hm_snapshot_t view; panel_heishamon_snapshot(now_ms,&view);
-        assert(!panel_control_validate_curve_shift(&view,1));
+        assert(!panel_control_validate_zone_request(&view,1));
         return;
     }
     if (!strcmp(name,"curve_brake")) {
@@ -735,7 +760,7 @@ static void curve_case(const char *name) {
         room_reading("20.199"); tick(); assert(!sends);
         room_reading("20.2"); tick(); expect(0,shift,-5);
         panel_hm_snapshot_t view; panel_heishamon_snapshot(now_ms,&view);
-        assert(panel_control_validate_curve_shift(&view,-5)); confirm();
+        assert(panel_control_validate_zone_request(&view,-5)); confirm();
         tick(); assert(sends==1 && state().cv_on);
         feedback("Compressor_Freq","0");
         room_reading("20.201"); tick(); expect(1,"SetOperationMode",3);
@@ -759,8 +784,8 @@ static void curve_case(const char *name) {
     if (!strcmp(name,"curve_brake_dispatch")) {
         room_reading("20.2"); tick(); expect(0,shift,-5);
         panel_hm_snapshot_t view; panel_heishamon_snapshot(now_ms,&view);
-        assert(panel_control_validate_curve_shift(&view,-5));
-        room_reading("20.1"); assert(!panel_control_validate_curve_shift(&view,-5));
+        assert(panel_control_validate_zone_request(&view,-5));
+        room_reading("20.1"); assert(!panel_control_validate_zone_request(&view,-5));
         return;
     }
     if (!strcmp(name,"curve_brake_pending")) {
@@ -796,8 +821,8 @@ static void curve_case(const char *name) {
         room_reading("20.2"); tick(); expect(2,shift,-5);
     } else if (!strcmp(name,"curve_dispatch")) {
         panel_hm_snapshot_t view; panel_heishamon_snapshot(now_ms,&view);
-        assert(panel_control_validate_curve_shift(&view,1));
-        room_reading("20.1"); assert(!panel_control_validate_curve_shift(&view,1));
+        assert(panel_control_validate_zone_request(&view,1));
+        room_reading("20.1"); assert(!panel_control_validate_zone_request(&view,1));
         tick(); expect(1,shift,-1);
     } else if (!strcmp(name,"curve_late_feedback")) {
         room_reading("20.1"); tick(); assert(sends==1 && state().busy);
@@ -1124,7 +1149,7 @@ SCENARIOS = ("dispatch_manual", "reconnect_running", "reconnect_paused",
              "curve_unconfirmed", "curve_takeover", "curve_all_offsets",
              "curve_reverse_dispatch", "curve_delayed_dispatch",
              "curve_full_range", "curve_at_target", "curve_fractional_target", "curve_brake", "curve_brake_dispatch", "curve_brake_pending", "curve_drop_blocked", "curve_boundary_pause",
-             "curve_late_feedback", "curve_powerful", "curve_target_change", "curve_timeout",
+             "curve_late_feedback", "curve_thermostat", "curve_powerful", "curve_target_change", "curve_timeout",
              "curve_dispatch", "curve_guards", "manual_tank_off_no_restart", "resume_after_disconnect", "resume_after_handover",
              "startup_still_heating", "stop_at_goal", "switch_to_cv", "dip_before_stop",
              "unknown_activity", "defrost_at_goal", "stale_activity",

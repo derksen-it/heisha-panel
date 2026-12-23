@@ -55,6 +55,7 @@ Purchases through the Amazon links above may earn the project maintainer a commi
 
 ## Maintain your installation
 
+- [Download a screenshot from S3, P4 or an Android tablet](doc/screenshots.md)
 - [Reset S3 settings or check the serial log](doc/s3.md)
 - [Upload from a terminal or automate updates](doc/deployment.md)
 
@@ -69,3 +70,6 @@ and [S3 2.0.0](https://components.espressif.com/components/waveshare/esp32_s3_to
 
 See [LICENSE](LICENSE) for the Apache-2.0 license. Third-party components retain
 their own licenses.
+
+For QR pairing and encrypted remote readings on the Flutter app, see
+[Encrypted remote access](doc/relay.md).
