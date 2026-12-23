@@ -90,7 +90,9 @@ iOS and host tests. Flutter camera access is used only while scanning.
 Only the first snapshot of a regular authenticated connection contains
 `request_phone_name: true`. The app then reads the current device name or local
 override and sends one encrypted DATA payload consisting of ASCII `name:`
-and up to 48 bytes of single-line UTF-8. Pairing never requires or sends a
+and up to 48 bytes of single-line UTF-8. Saving or clearing the override
+sends the effective name again on the same connection. Identical names
+do not cause a storage write. Pairing never requires or sends a
 name. Older apps ignore the optional request and new apps stay silent with
 older panels. The authenticated session selects the slot. The panel persists
 a changed label in the private profile, keeps it offline and clears it on

@@ -216,6 +216,15 @@ bool panel_relay_snapshot(uint64_t now,char *out,size_t cap,panel_offer_t *offer
   failure.value=0
   assert saves.value==before+(index==1)
   assert remote.phone_name(index)==(label if index==1 else old)
+  # A settings edit and a reset use the same session, including after a failed save.
+  updated=('Renamed '+str(index)).encode()
+  before=saves.value
+  announce(updated)
+  assert remote.phone_name(index)==updated
+  announce(updated)
+  assert saves.value==before+1
+  announce(old)
+  assert remote.phone_name(index)==old and saves.value==before+2
   tap(1,1,seq=0,action=255)
   tap(2,1,seq=1,action=1,fmt=b'C3')
   tap(3,1,seq=1,action=1)

@@ -27,7 +27,7 @@ typedef struct {
   int phone;
   panel_offer_t current, previous;
   int32_t result;
-  bool pairing, ready_sent, name_received;
+  bool pairing, ready_sent;
   uint64_t deadline, received, next_send, invitation_id;
 } peer_t;
 static pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
@@ -463,8 +463,7 @@ static bool control(peer_t *peer, const uint8_t *data, int n, uint64_t now) {
 
 // The authenticated session determines the phone slot. Names are display-only.
 static void update_name(peer_t *peer, const uint8_t *data, size_t n) {
-  if (peer->pairing || peer->phone < 0 || peer->name_received || !valid_name(data, n)) return;
-  peer->name_received = true;
+  if (peer->pairing || peer->phone < 0 || !valid_name(data, n)) return;
   char *label = settings.names[peer->phone];
   if (strlen(label) == n && !memcmp(label, data, n)) return;
   char previous[PANEL_REMOTE_NAME];
