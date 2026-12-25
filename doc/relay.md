@@ -230,9 +230,10 @@ commands. Flutter tests also exercise the compiled native Noise implementation,
 its encrypted client and the CV/TANK layouts.
 
 `tests/remote_dummy_phones.py` is an explicit hardware exercise, not a unit test.
-It uses a private USB administration bridge on the Mac and three disposable
-phone identities against the public relay. Do not run it without authorization
-for the connected panel. To export an invitation for this test,
+Pass `--mac <ssh-host>` to select the Mac running the private USB administration
+bridge. The test uses three disposable phone identities against the public
+relay. Do not run it without authorization for the connected panel.
+To export an invitation for this test,
 build explicitly with `CONFIG_HEISHA_REMOTE_CONSOLE_EXPORT=y`. The command
 `remote export` then returns private pairing material. Keep it out of logs.
 

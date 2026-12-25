@@ -12,13 +12,13 @@ import os
 from pathlib import Path
 import subprocess
 import time
-from websockets.sync.client import connect
 
 parser=argparse.ArgumentParser(description=__doc__)
-parser.add_argument('--mac',default='mac-mini')
+parser.add_argument('--mac', required=True, help='SSH host for the USB administration bridge')
 parser.add_argument('--seconds',type=int,default=90)
 parser.add_argument('--reconnect',action='store_true')
 args=parser.parse_args()
+from websockets.sync.client import connect
 root=Path(__file__).resolve().parents[1]
 lib=c.CDLL(str(root/'build/desktop/relay/libheisha_noise_api.so'))
 lib.hn_new.restype=c.c_void_p

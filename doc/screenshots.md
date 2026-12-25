@@ -8,10 +8,11 @@ the panel or cached by the API.
 
 ## S3 and P4
 
-Use the panel's IP address, on the same HTTP port as graphs and firmware updates:
+Replace `<panel-ip>` with the panel's address. Use the same HTTP port as
+graphs and firmware updates.
 
 ```sh
-curl --fail --show-error http://192.168.8.205/api/screenshot -o screenshot.bmp
+curl --fail --show-error "http://<panel-ip>/api/screenshot" -o screenshot.bmp
 ```
 
 S3 images are 480 × 480 pixels (460,866 bytes). P4 images are 720 × 720

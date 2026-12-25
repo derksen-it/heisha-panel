@@ -32,7 +32,7 @@ The Android application ID is `org.heisha.panel`.
 ## Encrypted relay — December 23, 2026
 
 - The user authorized QR pairing, encrypted relay access on desktop and ESP32,
-  flashing the S3 connected to mac-mini, and testing three dummy phones.
+  flashing the S3 connected to the USB host, and testing three dummy phones.
 - `main/relay/` owns shared Noise-C sessions and snapshots. Desktop and ESP
   transports are adapters; Flutter vendors the same C wrapper. Use established
   Noise-C/libsodium APIs. Do not add a plaintext fallback or pump command path.
@@ -485,7 +485,7 @@ only if the user explicitly requests it.
   The current offset and control mode still come from the shared live model.
   HeishaMon exposes no separate correction min/max readings; these are fixed
   documented bounds, not retrieved installation settings or curve endpoints.
-- Read-only follow-up on heishamon.local (192.168.8.223) returned TOP111=0,
+- Read-only follow-up on the local HeishaMon device returned TOP111=0,
   TOP76=0 and TOP27=-4. The actual configured heating curve returned TOP29=52,
   TOP30=25, TOP31=15 and TOP32=-10 (water at cold/warm outside endpoints).
   These are curve points, not minimum/maximum allowable correction settings.
@@ -588,8 +588,7 @@ context in future sessions; later user instructions take precedence.
 - The December 20 request for web graphs supersedes previous no-history
   notes. S3 and P4 record locally regardless of master role. Keep graphs
   independent of Homey, external sensors and control logic. No SD card.
-- Custom firmware lives in the **standalone Git repository `heisha-panel`**,
-  alongside the other repositories under `${HOME}/Projects/git/esp32/`.
+- Custom firmware lives in the **standalone Git repository `heisha-panel`**.
   The project does not need to remain part of Waveshare or ESP-Brookesia.
 - The user first wanted a working sample as a starting point, without immediately
   developing the full thermostat application. The official Waveshare
@@ -1062,7 +1061,7 @@ context in future sessions; later user instructions take precedence.
   182 distinct published topics). This is an ignored local build artifact, not
   available from a fresh checkout. Preserve it if present; it was explicitly
   requested as a diagnostic capture, not an ongoing history feature.
-- MQTT client `HeishaMon` connected from `192.168.8.223`, using prefix
+- MQTT client `HeishaMon` connected using prefix
   `panasonic_heat_pump`. Do not assume its DHCP address is permanent.
 - Latest received observations (not necessarily simultaneous):
   - Main outlet 51 °C, inlet 47.25 °C; difference 3.75 K.
